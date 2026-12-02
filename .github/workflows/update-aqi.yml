@@ -1,0 +1,43 @@
+name: Update Taiwan MOENV AQI Snapshot (Hourly)
+
+on:
+  schedule:
+    # 每小時第 15 分鐘執行一次（環境部通常於整點後不久發布最新一小時資料），每天僅呼叫 24 次
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-aqi-snapshot
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Fetch MOENV AQI data & compute LOOCV
+        env:
+          MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
+        run: python scripts/fetch_moenv_aqi.py
+
+      - name: Commit and push updated stations.json
+        run: |
+          if git diff --quiet docs/data/stations.json; then
+            echo "No changes in stations.json, skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/stations.json
+          git commit -m "chore(data): update hourly MOENV AQI snapshot"
+          git push

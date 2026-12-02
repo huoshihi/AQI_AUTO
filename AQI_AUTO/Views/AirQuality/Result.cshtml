@@ -1,0 +1,47 @@
+﻿@model AQI_AUTO.Models.AirQualityModel
+
+@{
+    ViewBag.Title = "測站即時結果";
+    string bgColor = !string.IsNullOrWhiteSpace(Model.Color) ? Model.Color : "#16a34a";
+    string qualityText = !string.IsNullOrWhiteSpace(Model.Status) ? Model.Status : "良好";
+}
+
+<div class="card shadow-sm mx-auto mt-4" style="max-width: 620px; border-radius: 14px;">
+    <div class="card-body p-4">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+            <div>
+                <h3 class="fw-bold mb-0">@Model.County @Model.Town 測站</h3>
+                @if (!string.IsNullOrWhiteSpace(Model.PublishTime))
+                {
+                    <div class="text-muted small">資料發布時間：@Model.PublishTime</div>
+                }
+            </div>
+            <span class="badge rounded-pill px-3 py-2 fs-6" style="background-color:@bgColor;">
+                AQI @Model.AQI · @qualityText
+            </span>
+        </div>
+
+        <table class="table table-bordered align-middle text-center mb-4">
+            <thead class="table-light">
+                <tr>
+                    <th>指標</th>
+                    <th>數值</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>AQI</td><td class="fw-bold">@Model.AQI</td></tr>
+                <tr><td>PM2.5 (μg/m³)</td><td>@Model.PM25</td></tr>
+                <tr><td>PM10 (μg/m³)</td><td>@Model.PM10</td></tr>
+                <tr><td>O₃ (ppb)</td><td>@Model.O3</td></tr>
+                <tr><td>NO₂ (ppb)</td><td>@Model.NO2</td></tr>
+                <tr><td>SO₂ (ppb)</td><td>@Model.SO2</td></tr>
+                <tr><td>CO (ppm)</td><td>@Model.CO</td></tr>
+            </tbody>
+        </table>
+
+        <div class="d-flex justify-content-between">
+            <a href="@Url.Action("Search", "AirQuality")" class="btn btn-outline-secondary">重新查詢</a>
+            <a href="@Url.Action("Index", "AirQuality")" class="btn btn-primary">前往互動地圖推估</a>
+        </div>
+    </div>
+</div>

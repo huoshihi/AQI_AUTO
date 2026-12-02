@@ -1,0 +1,27 @@
+﻿@model AQI_AUTO.Models.AirQualityModel
+@{
+    ViewBag.Title = "測站快查";
+}
+
+<div class="card shadow-sm mx-auto mt-4" style="max-width: 520px; border-radius: 14px;">
+    <div class="card-body p-4">
+        <h3 class="text-center fw-bold mb-2">環境部官方測站快查</h3>
+        <p class="text-center text-muted small mb-4">
+            輸入台灣測站或縣市名稱（例：淡水、板橋、左營）；若該區沒有官方測站，請改用
+            <a href="@Url.Action("Index", "AirQuality")">即時地圖無測站推估</a>。
+        </p>
+
+        <form action="@Url.Action("GetAirQuality", "AirQuality")" method="post" class="d-grid gap-3">
+            <div>
+                <label for="town" class="form-label fw-semibold">縣市 / 測站名稱</label>
+                <input type="text" id="town" name="town" class="form-control" required placeholder="例如：淡水、板橋、花蓮" />
+            </div>
+            <button type="submit" class="btn btn-primary fw-semibold">查詢即時數值</button>
+        </form>
+
+        @if (ViewBag.Message != null)
+        {
+            <div class="alert alert-warning mt-3 mb-0 small">@ViewBag.Message</div>
+        }
+    </div>
+</div>

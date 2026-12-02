@@ -1,0 +1,211 @@
+﻿@{
+    ViewBag.Title = "即時空品地圖與無測站推估";
+    ViewBag.FullWidth = true;
+    string googleMapsApiKey = ViewBag.GoogleMapsApiKey as string ?? "";
+}
+
+@section styles {
+    <link rel="stylesheet" href="~/Content/aqi-map.css" />
+}
+
+<div class="aqi-workspace">
+    <!-- Left: Google Maps Canvas -->
+    <div class="map-stage">
+        <div class="map-toolbar">
+            <div class="search-box-wrap">
+                <div class="search-input-group">
+                    <input id="location-search-input"
+                           type="text"
+                           autocomplete="off"
+                           placeholder="搜尋測站或台灣任意地址／地標（例：台北101、淡水）" />
+                    <button id="location-search-btn" type="button">查詢推估</button>
+                </div>
+                <div id="search-suggestions" class="search-suggestions"></div>
+            </div>
+
+            <div class="layer-controls">
+                <button id="btn-locate-me" class="map-chip locate-btn" type="button" title="定位我目前的位置並推估空品">
+                    📍 定位我
+                </button>
+                <button id="toggle-stations" class="map-chip active" type="button">
+                    ● 測站標記
+                </button>
+                <button id="toggle-heatmap" class="map-chip active" type="button" title="免費前端空間內插色層圖">
+                    🗺️ 空品色層圖
+                </button>
+                <button id="toggle-wind" class="map-chip" type="button" title="顯示各測站即時風向">
+                    🧭 風向
+                </button>
+                <button id="btn-refresh" class="map-chip" type="button" title="向環境部重新抓取最新資料">
+                    ↻ 更新
+                </button>
+            </div>
+        </div>
+
+        <div id="map-alert" class="map-alert"></div>
+        <div id="google-map"></div>
+
+        <div class="map-tip-banner">
+            💡 <strong>操作提示：</strong>直接<strong>點擊地圖上任何沒有測站的位置</strong>，系統會立即整合鄰近測站與即時風向推估該點空氣品質，並畫出參考測站連線。
+        </div>
+
+        <div class="aqi-legend" aria-label="台灣 AQI 六級標準圖例">
+            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a;"></span>0–50 良好</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#eab308;"></span>51–100 普通</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#f97316;"></span>101–150 敏感不健康</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#dc2626;"></span>151–200 不健康</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#7e22ce;"></span>201–300 非常不健康</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#7f1d1d;"></span>301+ 危害</span>
+        </div>
+    </div>
+
+    <!-- Right: Real-Time Analysis & Estimation Sidebar -->
+    <aside class="info-sidebar">
+        <!-- 1. Taiwan Overview -->
+        <section class="panel-card">
+            <div class="panel-card-title">
+                <span>全台即時監測總覽</span>
+                <span id="data-status-badge" class="loading-pill">載入中...</span>
+            </div>
+            <div class="summary-stats">
+                <div class="summary-box">
+                    <div class="num" id="stat-count">--</div>
+                    <div class="lbl">有效測站</div>
+                </div>
+                <div class="summary-box">
+                    <div class="num" id="stat-avg">--</div>
+                    <div class="lbl">全台平均 AQI</div>
+                </div>
+                <div class="summary-box">
+                    <div class="num" id="stat-max">--</div>
+                    <div class="lbl">最高 AQI</div>
+                </div>
+            </div>
+            <div class="meta-line">
+                <span>環境部發布：<strong id="stat-publish-time">--</strong></span>
+                <span id="stat-cache-label"></span>
+            </div>
+        </section>
+
+        <!-- 2. Estimation Algorithm Controls -->
+        <section class="panel-card">
+            <div class="panel-card-title">
+                <span>空間推估模型設定</span>
+            </div>
+            <div class="algo-controls">
+                <div class="segmented-group" role="group" aria-label="選擇推估演算法">
+                    <button id="mode-wind-idw" class="seg-btn active" type="button" data-mode="wind_idw">
+                        風場加權 IDW（推薦）
+                    </button>
+                    <button id="mode-idw" class="seg-btn" type="button" data-mode="idw">
+                        標準 IDW（純距離）
+                    </button>
+                </div>
+                <div class="k-selector-row">
+                    <label for="k-neighbors-select">參考鄰近測站數 (k)：</label>
+                    <select id="k-neighbors-select">
+                        <option value="3">最近 3 站</option>
+                        <option value="4" selected>最近 4 站（預設）</option>
+                        <option value="6">最近 6 站</option>
+                    </select>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. Selected / Estimated Point Details -->
+        <section class="panel-card" id="estimate-panel">
+            <div class="panel-card-title">
+                <span>地點空品推估結果</span>
+                <span id="estimate-method-tag" class="loading-pill"></span>
+            </div>
+
+            <div id="estimate-empty" class="estimate-placeholder">
+                <div class="icon">📍</div>
+                <div><strong>點擊地圖任意位置</strong>或搜尋地址</div>
+                <div class="small mt-1">即可即時推估無測站處的 AQI、PM2.5 與六項污染物</div>
+            </div>
+
+            <div id="estimate-content" style="display:none;">
+                <div class="estimate-header">
+                    <div>
+                        <h3 class="location-title" id="est-location-name">--</h3>
+                        <div class="coord-sub" id="est-coords">--</div>
+                    </div>
+                    <span id="est-type-pill" class="type-pill estimated">無測站推估</span>
+                </div>
+
+                <div class="aqi-hero-row">
+                    <div class="aqi-circle" id="est-aqi-circle" style="background:#16a34a;">
+                        <span class="aqi-val" id="est-aqi-val">--</span>
+                        <span class="aqi-lbl">AQI</span>
+                    </div>
+                    <div class="aqi-status-info">
+                        <div class="aqi-status-text" id="est-status-text">--</div>
+                        <span class="confidence-tag" id="est-confidence-tag">--</span>
+                        <div class="confidence-note" id="est-confidence-note">--</div>
+                    </div>
+                </div>
+
+                <div class="health-advice-box" id="est-health-advice">--</div>
+
+                <div class="pollutant-grid" id="est-pollutants"></div>
+            </div>
+        </section>
+
+        <!-- 4. Contributing Reference Stations -->
+        <section class="panel-card" id="ref-stations-card" style="display:none;">
+            <div class="panel-card-title">
+                <span>參考測站與推估權重</span>
+                <span class="small text-muted fw-normal">點擊可跳至該測站</span>
+            </div>
+            <div id="ref-station-list" class="ref-station-list"></div>
+        </section>
+
+        <!-- 5. Real-time LOOCV Model Validation -->
+        <section class="panel-card">
+            <div class="panel-card-title">
+                <span>即時模型準確度驗證（LOOCV）</span>
+            </div>
+            <div class="loocv-grid">
+                <div class="loocv-box" id="loocv-wind-box">
+                    <div class="m-title">風場加權 IDW</div>
+                    <div class="m-row"><span>MAE 誤差</span><strong id="loocv-wind-mae">--</strong></div>
+                    <div class="m-row"><span>RMSE</span><strong id="loocv-wind-rmse">--</strong></div>
+                </div>
+                <div class="loocv-box" id="loocv-idw-box">
+                    <div class="m-title">標準 IDW</div>
+                    <div class="m-row"><span>MAE 誤差</span><strong id="loocv-idw-mae">--</strong></div>
+                    <div class="m-row"><span>RMSE</span><strong id="loocv-idw-rmse">--</strong></div>
+                </div>
+            </div>
+            <div class="loocv-note" id="loocv-summary">
+                留一法交叉驗證：輪流隱藏全台各測站，以鄰近站點推估並與真實值比對，數值越低代表推估越精準。
+            </div>
+        </section>
+    </aside>
+</div>
+
+@section scripts {
+    <script>
+        window.AQI_CONFIG = {
+            googleMapsApiKey: @Html.Raw(Newtonsoft.Json.JsonConvert.SerializeObject(googleMapsApiKey)),
+            stationsUrl: '@Url.Action("Stations", "AirQuality")',
+            estimateUrl: '@Url.Action("Estimate", "AirQuality")'
+        };
+    </script>
+    <script src="~/Scripts/aqi-map.js"></script>
+    @if (!string.IsNullOrWhiteSpace(googleMapsApiKey))
+    {
+        <script async defer src="https://maps.googleapis.com/maps/api/js?key=@Uri.EscapeDataString(googleMapsApiKey)&language=zh-TW&region=TW&callback=initAqiGoogleMap"></script>
+    }
+    else
+    {
+        <script>
+            document.addEventListener("DOMContentLoaded", function () {
+                if (window.showMapAlert) {
+                    window.showMapAlert("尚未設定 Google Maps API Key。請在 AppSettings.Secrets.config 中填入 GoogleMapsApiKey 後重新整理頁面。");
+                }
+            });
+        </script>
+    }
+}

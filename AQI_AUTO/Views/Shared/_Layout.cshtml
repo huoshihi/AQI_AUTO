@@ -1,0 +1,109 @@
+﻿<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>@ViewBag.Title - 台灣即時空品與無測站推估系統</title>
+    @Styles.Render("~/Content/css")
+    @Scripts.Render("~/bundles/modernizr")
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            background-color: #f1f5f9;
+            font-family: "Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif;
+            color: #0f172a;
+        }
+
+        .navbar-aqi {
+            background: linear-gradient(90deg, #0f172a 0%, #1e3a5f 100%);
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.25);
+            padding: 0.55rem 1rem;
+            z-index: 1030;
+        }
+
+        .navbar-aqi .navbar-brand {
+            color: #ffffff !important;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .brand-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.25);
+            display: inline-block;
+        }
+
+        .navbar-aqi .nav-link {
+            color: rgba(255, 255, 255, 0.85) !important;
+            font-weight: 500;
+            padding: 0.45rem 0.9rem !important;
+            border-radius: 6px;
+            transition: background-color 0.2s, color 0.2s;
+        }
+
+        .navbar-aqi .nav-link:hover,
+        .navbar-aqi .nav-link.active {
+            color: #ffffff !important;
+            background-color: rgba(255, 255, 255, 0.14);
+        }
+
+        .navbar-aqi .navbar-toggler {
+            border-color: rgba(255, 255, 255, 0.35);
+        }
+
+        .navbar-aqi .navbar-toggler-icon {
+            filter: invert(1);
+        }
+    </style>
+    @RenderSection("styles", required: false)
+</head>
+<body>
+    <nav class="navbar navbar-expand-md navbar-aqi">
+        <div class="container-fluid px-3">
+            <a class="navbar-brand" href="@Url.Action("Index", "AirQuality")">
+                <span class="brand-dot"></span>
+                <span>AQI_AUTO 台灣空品即時推估</span>
+            </a>
+            <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#mainNav"
+                    aria-controls="mainNav" aria-expanded="false" aria-label="切換導覽">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="mainNav">
+                <ul class="navbar-nav ms-auto gap-1">
+                    <li class="nav-item">@Html.ActionLink("即時地圖推估", "Index", "AirQuality", new { area = "" }, new { @class = "nav-link" })</li>
+                    <li class="nav-item">@Html.ActionLink("測站快查", "Search", "AirQuality", new { area = "" }, new { @class = "nav-link" })</li>
+                    <li class="nav-item">@Html.ActionLink("關於系統", "About", "Home", new { area = "" }, new { @class = "nav-link" })</li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    @if (ViewBag.FullWidth == true)
+    {
+        @RenderBody()
+    }
+    else
+    {
+        <div class="container body-content py-4">
+            @RenderBody()
+            <hr />
+            <footer class="text-muted small">
+                <p>&copy; @DateTime.Now.Year - AQI_AUTO 台灣空氣品質即時監測與無測站空間推估系統（資料來源：環境部開放資料）</p>
+            </footer>
+        </div>
+    }
+
+    @Scripts.Render("~/bundles/jquery")
+    @Scripts.Render("~/bundles/bootstrap")
+    @RenderSection("scripts", required: false)
+</body>
+</html>
