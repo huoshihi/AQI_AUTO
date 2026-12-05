@@ -238,6 +238,162 @@ namespace AQI_AUTO.Services
         }
 
         /// <summary>
+        /// 沿著起點 A 至終點 B 的採樣座標批次推估沿途空品剖面與暴露統計。
+        /// </summary>
+        public static RouteEstimateResult EstimateRoute(
+            RouteEstimateRequest request,
+            IList<StationAirQuality> stations)
+        {
+            if (request == null || request.Points == null || request.Points.Count < 2)
+            {
+                throw new ArgumentException("路線採樣點不足（至少需要起點與終點 2 個座標）。");
+            }
+            if (stations == null || stations.Count == 0)
+            {
+                throw new InvalidOperationException("目前無可用測站資料，無法進行路線空品推估。");
+            }
+
+            string normalizedMode = string.Equals(request.Mode, "idw", StringComparison.OrdinalIgnoreCase)
+                ? "idw"
+                : "wind_idw";
+            int k = request.K > 0 ? request.K : 4;
+
+            var points = request.Points.Take(120).ToList();
+            var samples = new List<RouteSampleEstimate>(points.Count);
+
+            double cumulativeDist = 0.0;
+            for (int i = 0; i < points.Count; i++)
+            {
+                var pt = points[i];
+                double distKm = pt.DistanceFromStartKm;
+                if (i > 0 && distKm <= 0.0)
+                {
+                    var prev = points[i - 1];
+                    cumulativeDist += HaversineDistanceKm(prev.Latitude, prev.Longitude, pt.Latitude, pt.Longitude);
+                    distKm = cumulativeDist;
+                }
+                else
+                {
+                    cumulativeDist = distKm;
+                }
+
+                var est = Estimate(pt.Latitude, pt.Longitude, stations, normalizedMode, k, 2.0, null, true);
+                string nearestName = est.ReferenceStations.Count > 0 ? est.ReferenceStations[0].SiteName : string.Empty;
+
+                samples.Add(new RouteSampleEstimate
+                {
+                    Index = i,
+                    Latitude = Math.Round(pt.Latitude, 6),
+                    Longitude = Math.Round(pt.Longitude, 6),
+                    DistanceKm = Math.Round(distKm, 2),
+                    Aqi = est.Aqi,
+                    Pm25 = est.Pm25,
+                    Pm10 = est.Pm10,
+                    O3 = est.O3,
+                    Status = est.Status,
+                    Color = est.Color,
+                    NearestStationName = nearestName,
+                    NearestDistanceKm = est.NearestDistanceKm,
+                    ConfidenceLevel = est.ConfidenceLevel
+                });
+            }
+
+            // 以梯形距離加權計算整段路線平均 AQI（若距離差為 0 則退回算術平均）
+            double weightedAqiSum = 0.0;
+            double totalSegDist = 0.0;
+            double weightedPm25Sum = 0.0;
+            double totalPm25Dist = 0.0;
+
+            for (int i = 0; i < samples.Count - 1; i++)
+            {
+                double segLen = Math.Max(0.0, samples[i + 1].DistanceKm - samples[i].DistanceKm);
+                if (segLen > 0.0)
+                {
+                    weightedAqiSum += ((samples[i].Aqi + samples[i + 1].Aqi) * 0.5) * segLen;
+                    totalSegDist += segLen;
+
+                    if (samples[i].Pm25.HasValue && samples[i + 1].Pm25.HasValue)
+                    {
+                        weightedPm25Sum += ((samples[i].Pm25.Value + samples[i + 1].Pm25.Value) * 0.5) * segLen;
+                        totalPm25Dist += segLen;
+                    }
+                }
+            }
+
+            double avgAqi = totalSegDist > 0.0
+                ? weightedAqiSum / totalSegDist
+                : samples.Average(s => s.Aqi);
+
+            double? avgPm25 = null;
+            if (totalPm25Dist > 0.0)
+            {
+                avgPm25 = Math.Round(weightedPm25Sum / totalPm25Dist, 1);
+            }
+            else
+            {
+                var validPm25 = samples.Where(s => s.Pm25.HasValue).Select(s => s.Pm25.Value).ToList();
+                if (validPm25.Count > 0) avgPm25 = Math.Round(validPm25.Average(), 1);
+            }
+
+            var maxSample = samples.OrderByDescending(s => s.Aqi).First();
+            var minSample = samples.OrderBy(s => s.Aqi).First();
+            double? maxPm25 = samples.Any(s => s.Pm25.HasValue)
+                ? (double?)Math.Round(samples.Where(s => s.Pm25.HasValue).Max(s => s.Pm25.Value), 1)
+                : null;
+
+            double roundedAvgAqi = Math.Round(avgAqi, 1);
+            double totalDist = request.TotalDistanceKm > 0.0
+                ? Math.Round(request.TotalDistanceKm, 2)
+                : samples[samples.Count - 1].DistanceKm;
+
+            string advice;
+            if (maxSample.Aqi <= 50)
+            {
+                advice = "整段路線空氣品質皆為良好，適合騎車、步行或開窗通勤。";
+            }
+            else if (maxSample.Aqi <= 100)
+            {
+                advice = string.Format("沿途空氣品質大致普通（最高 AQI {0:F0} 出現在約 {1:F1} km 處），一般民眾可正常通行，極敏感族群可備妥口罩。", maxSample.Aqi, maxSample.DistanceKm);
+            }
+            else if (maxSample.Aqi <= 150)
+            {
+                advice = string.Format("沿途部分路段達敏感族群不健康等級（最高 AQI {0:F0}，約 {1:F1} km 處），建議騎乘機車／單車配戴口罩，開車切換車內循環。", maxSample.Aqi, maxSample.DistanceKm);
+            }
+            else
+            {
+                advice = string.Format("警戒：沿途出現高污染路段（最高 AQI {0:F0}，約 {1:F1} km 處），強烈建議配戴密合度佳的防護口罩並儘量改選替代路線或大眾運輸。", maxSample.Aqi, maxSample.DistanceKm);
+            }
+
+            string publishTime = stations
+                .Select(s => s.PublishTime)
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .FirstOrDefault() ?? string.Empty;
+
+            return new RouteEstimateResult
+            {
+                OriginName = string.IsNullOrWhiteSpace(request.OriginName) ? "起點 A" : request.OriginName.Trim(),
+                DestinationName = string.IsNullOrWhiteSpace(request.DestinationName) ? "終點 B" : request.DestinationName.Trim(),
+                Method = normalizedMode,
+                MethodLabel = normalizedMode == "wind_idw" ? "風場加權 IDW" : "標準 IDW（反距離權重）",
+                TotalDistanceKm = totalDist,
+                DurationText = request.DurationText ?? string.Empty,
+                IsRoadRoute = request.IsRoadRoute,
+                SampleCount = samples.Count,
+                AverageAqi = roundedAvgAqi,
+                MaxAqi = maxSample.Aqi,
+                MinAqi = minSample.Aqi,
+                MaxAqiDistanceKm = maxSample.DistanceKm,
+                AveragePm25 = avgPm25,
+                MaxPm25 = maxPm25,
+                OverallStatus = AqiHelper.GetStatus(roundedAvgAqi),
+                OverallColor = AqiHelper.GetColor(roundedAvgAqi),
+                ExposureAdvice = advice,
+                PublishTime = publishTime,
+                Samples = samples
+            };
+        }
+
+        /// <summary>
         /// 留一法交叉驗證（LOOCV）：輪流假設每個測站不存在，用其餘測站推估並比對真實 AQI。
         /// </summary>
         public static ModelComparisonMetrics RunLeaveOneOutValidation(

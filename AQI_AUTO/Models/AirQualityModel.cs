@@ -119,4 +119,75 @@ namespace AQI_AUTO.Models
             Stations = new List<StationAirQuality>();
         }
     }
+
+    public class RoutePointInput
+    {
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public double DistanceFromStartKm { get; set; }
+    }
+
+    public class RouteEstimateRequest
+    {
+        public string OriginName { get; set; }
+        public string DestinationName { get; set; }
+        public string Mode { get; set; }
+        public int K { get; set; }
+        public double TotalDistanceKm { get; set; }
+        public string DurationText { get; set; }
+        public bool IsRoadRoute { get; set; }
+        public List<RoutePointInput> Points { get; set; }
+
+        public RouteEstimateRequest()
+        {
+            Mode = "wind_idw";
+            K = 4;
+            Points = new List<RoutePointInput>();
+        }
+    }
+
+    public class RouteSampleEstimate
+    {
+        public int Index { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public double DistanceKm { get; set; }
+        public double Aqi { get; set; }
+        public double? Pm25 { get; set; }
+        public double? Pm10 { get; set; }
+        public double? O3 { get; set; }
+        public string Status { get; set; }
+        public string Color { get; set; }
+        public string NearestStationName { get; set; }
+        public double NearestDistanceKm { get; set; }
+        public string ConfidenceLevel { get; set; }
+    }
+
+    public class RouteEstimateResult
+    {
+        public string OriginName { get; set; }
+        public string DestinationName { get; set; }
+        public string Method { get; set; }
+        public string MethodLabel { get; set; }
+        public double TotalDistanceKm { get; set; }
+        public string DurationText { get; set; }
+        public bool IsRoadRoute { get; set; }
+        public int SampleCount { get; set; }
+        public double AverageAqi { get; set; }
+        public double MaxAqi { get; set; }
+        public double MinAqi { get; set; }
+        public double MaxAqiDistanceKm { get; set; }
+        public double? AveragePm25 { get; set; }
+        public double? MaxPm25 { get; set; }
+        public string OverallStatus { get; set; }
+        public string OverallColor { get; set; }
+        public string ExposureAdvice { get; set; }
+        public string PublishTime { get; set; }
+        public List<RouteSampleEstimate> Samples { get; set; }
+
+        public RouteEstimateResult()
+        {
+            Samples = new List<RouteSampleEstimate>();
+        }
+    }
 }

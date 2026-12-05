@@ -87,6 +87,16 @@
             </div>
         </section>
 
+        <!-- Mode Switcher: Single Point vs Route A -> B -->
+        <div class="sidebar-mode-tabs" role="tablist" aria-label="功能模式切換">
+            <button id="tab-single-mode" class="mode-tab-btn active" type="button" role="tab" aria-selected="true">
+                📍 單點推估
+            </button>
+            <button id="tab-route-mode" class="mode-tab-btn" type="button" role="tab" aria-selected="false">
+                🛣️ 兩地路線推估
+            </button>
+        </div>
+
         <!-- 2. Estimation Algorithm Controls -->
         <section class="panel-card">
             <div class="panel-card-title">
@@ -112,8 +122,83 @@
             </div>
         </section>
 
+        <!-- Phase 2: Route A -> B Planner & Profile Panel -->
+        <section class="panel-card" id="route-panel" style="display:none;">
+            <div class="panel-card-title">
+                <span>兩地沿途空品路線推估</span>
+                <span id="route-status-badge" class="loading-pill"></span>
+            </div>
+
+            <div class="route-form">
+                <div class="route-endpoint-row">
+                    <span class="endpoint-badge badge-a">A</span>
+                    <input id="route-origin-input" class="route-input" type="text" placeholder="起點 A（例：淡水、台北車站）" />
+                    <button id="btn-pick-origin" class="pick-map-btn" type="button" title="直接點擊地圖選擇起點 A">點地圖</button>
+                </div>
+
+                <div class="route-mid-controls">
+                    <div class="travel-mode-group" role="group" aria-label="交通方式">
+                        <button class="travel-chip active" type="button" data-travel="DRIVING">🚗 開車</button>
+                        <button class="travel-chip" type="button" data-travel="BICYCLING">🚲 騎車</button>
+                        <button class="travel-chip" type="button" data-travel="WALKING">🚶 步行</button>
+                        <button class="travel-chip" type="button" data-travel="STRAIGHT">📏 直線</button>
+                    </div>
+                    <button id="btn-swap-endpoints" class="swap-btn" type="button" title="交換起點與終點">⇅ 互換</button>
+                </div>
+
+                <div class="route-endpoint-row">
+                    <span class="endpoint-badge badge-b">B</span>
+                    <input id="route-dest-input" class="route-input" type="text" placeholder="終點 B（例：板橋、新竹）" />
+                    <button id="btn-pick-dest" class="pick-map-btn" type="button" title="直接點擊地圖選擇終點 B">點地圖</button>
+                </div>
+
+                <div class="route-action-row">
+                    <button id="btn-calc-route" class="route-submit-btn" type="button">開始推估沿途空品</button>
+                    <button id="btn-clear-route" class="route-clear-btn" type="button">清除</button>
+                </div>
+
+                <div id="route-notice" class="route-notice"></div>
+            </div>
+
+            <div id="route-results-wrap" style="display:none; margin-top:12px;">
+                <div id="route-alt-list" class="route-alt-list"></div>
+
+                <div class="route-kpi-grid">
+                    <div class="route-kpi-box">
+                        <div class="kpi-val" id="route-avg-aqi">--</div>
+                        <div class="kpi-lbl">沿途平均 AQI</div>
+                    </div>
+                    <div class="route-kpi-box">
+                        <div class="kpi-val" id="route-max-aqi">--</div>
+                        <div class="kpi-lbl" id="route-max-lbl">最高 AQI</div>
+                    </div>
+                    <div class="route-kpi-box">
+                        <div class="kpi-val" id="route-avg-pm25">--</div>
+                        <div class="kpi-lbl">平均 PM2.5</div>
+                    </div>
+                </div>
+
+                <div class="health-advice-box" id="route-advice-box">--</div>
+
+                <div class="chart-header-row">
+                    <span class="panel-card-title" style="margin:0;">沿途空品變化折線圖</span>
+                    <div class="chart-metric-toggle" role="group" aria-label="圖表指標切換">
+                        <button id="chart-metric-aqi" class="chart-metric-btn active" type="button">AQI</button>
+                        <button id="chart-metric-pm25" class="chart-metric-btn" type="button">PM2.5</button>
+                    </div>
+                </div>
+
+                <div class="route-chart-wrap">
+                    <canvas id="route-profile-canvas" aria-label="起點至終點沿途空氣品質折線圖"></canvas>
+                </div>
+                <div id="chart-hover-readout" class="chart-hover-readout">
+                    <span>👆 移動滑鼠或點擊折線圖，可即時對應地圖上的里程位置</span>
+                </div>
+            </div>
+        </section>
+
         <!-- 3. Selected / Estimated Point Details -->
-        <section class="panel-card" id="estimate-panel">
+        <section class="panel-card" id="single-estimate-panel">
             <div class="panel-card-title">
                 <span>地點空品推估結果</span>
                 <span id="estimate-method-tag" class="loading-pill"></span>
@@ -190,9 +275,11 @@
         window.AQI_CONFIG = {
             googleMapsApiKey: @Html.Raw(Newtonsoft.Json.JsonConvert.SerializeObject(googleMapsApiKey)),
             stationsUrl: '@Url.Action("Stations", "AirQuality")',
-            estimateUrl: '@Url.Action("Estimate", "AirQuality")'
+            estimateUrl: '@Url.Action("Estimate", "AirQuality")',
+            estimateRouteUrl: '@Url.Action("EstimateRoute", "AirQuality")'
         };
     </script>
+    <script src="~/Scripts/route-chart.js"></script>
     <script src="~/Scripts/aqi-map.js"></script>
     @if (!string.IsNullOrWhiteSpace(googleMapsApiKey))
     {

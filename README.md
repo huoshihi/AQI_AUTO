@@ -38,6 +38,8 @@
 | **任點無測站即時推估** | 點擊地圖任意位置、搜尋地標／地址或使用 GPS 定位，毫秒內算出推估 AQI 與 6 項污染物，同步輸出**信心等級（實測／高／中／低）**。 |
 | **推估過程透明化** | 在地圖上繪製從目標點連向鄰近 $k$ 個參考測站的虛線並標示距離與權重百分比，右側列出各站實測值與上風加權倍率。 |
 | **雙演算法即時切換** | 支援即時切換 **風場加權 IDW** 與 **標準 IDW**，並可調整鄰近參考測站數（$k = 3 / 4 / 6$）。 |
+| **兩地路線空品推估（Phase 2）** | 輸入起點 A → 終點 B（支援台灣 22 縣市／84 測站／熱門地標或直接點擊地圖選點），以免費 **OSRM 真實路網**規劃多條替代道路（跨海自動切換直線剖面），將整條路線依 AQI 六級**分段上色**、自動標註「🌿 空氣較佳」路線。 |
+| **互動沿途空品剖面折線圖** | 支援 **AQI / PM2.5** 曲線切換與六級色帶背景；滑鼠移過或點擊折線圖任一公里處，**同步高亮 Google Map 上對應里程位置**與鄰近測站詳情。 |
 | **即時模型驗證（LOOCV）** | 每次更新全台測站時自動執行留一法交叉驗證，公開呈現兩種演算法的 **MAE** 與 **RMSE** 誤差比較。 |
 
 ---
@@ -163,6 +165,7 @@ AQI_AUTO/
 | `/AirQuality/Index` | `GET` | 互動式 Google Maps 空品推估主頁 |
 | `/AirQuality/Stations?forceRefresh=false` | `GET` | 回傳全台 84 站即時資料與 LOOCV 驗證 JSON |
 | `/AirQuality/Estimate?lat=25.17&lng=121.44&mode=wind_idw&k=4` | `GET` | 推估指定經緯度之 AQI、六項污染物與參考測站權重 |
+| `/AirQuality/EstimateRoute` | `POST` | 批次推估起點 A → 終點 B 沿途採樣點之 AQI／PM2.5 剖面與距離加權暴露統計 |
 | `/AirQuality/Search` | `GET` | 測站關鍵字快查頁面 |
 
 ### 方式三：本機預覽靜態版（`docs/`）
@@ -184,7 +187,7 @@ python scripts/fetch_moenv_aqi.py
 
 - [x] **第一階段**：串接台灣環境部即時測站（84 站）、Google Maps 視覺化、免費前端 Canvas 空間色層圖、任點無測站即時推估（標準 IDW / 風場加權 IDW）與 LOOCV 驗證
 - [x] **自動化與省額度架構**：本機 60 分鐘快取＋磁碟快照、GitHub Actions 每小時同步（24 次／日）與 GitHub Pages 靜態部署
-- [ ] **第二階段（規劃中）**：兩地間路線空品預估（輸入起點 A → 終點 B，依沿途推估 AQI 分段上色、呈現空品剖面折線圖與最佳空氣路線推薦）
+- [x] **第二階段**：兩地間路線空品預估（輸入起點 A → 終點 B 或點擊地圖選點，免費 OSRM 真實道路多路線比較、沿途 AQI 分段上色、互動剖面折線圖與「🌿 空氣較佳」路線推薦）
 - [ ] **進階擴充**：整合微型感測器（AirBox）資料與地形海拔修正、Ordinary Kriging 克利金推估
 
 ---
@@ -192,4 +195,5 @@ python scripts/fetch_moenv_aqi.py
 ## 📚 資料來源
 
 - **即時空氣品質資料**：[環境部環境資料開放平臺 — 空氣品質指標（AQI）`aqx_p_432`](https://data.moenv.gov.tw/)
-- **地圖與地理編碼**：[Google Maps Platform](https://developers.google.com/maps)
+- **地圖視覺化**：[Google Maps Platform](https://developers.google.com/maps)
+- **開源道路路網**：[OSRM / OpenStreetMap](https://project-osrm.org/)

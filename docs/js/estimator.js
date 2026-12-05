@@ -250,8 +250,235 @@
         };
     }
 
+    function buildCorridorPath(origin, destination, steps) {
+        var count = Math.max(2, steps || 24);
+        var pts = [];
+        for (var i = 0; i <= count; i++) {
+            var t = i / count;
+            pts.push({
+                lat: origin.lat + (destination.lat - origin.lat) * t,
+                lng: origin.lng + (destination.lng - origin.lng) * t
+            });
+        }
+        return pts;
+    }
+
+    /**
+     * 將密集的道路節點依累積距離重新採樣為均勻分佈的推估點，
+     * 並保留每段原始道路折點供地圖精準分段上色。
+     */
+    function samplePathWithSegments(rawPath, targetSamples) {
+        if (!rawPath || rawPath.length < 2) {
+            return { samples: [], segments: [], totalDistanceKm: 0 };
+        }
+
+        // 1. 計算每個原始節點的累積距離
+        var cum = [0];
+        var totalDist = 0;
+        for (var i = 1; i < rawPath.length; i++) {
+            totalDist += haversineDistanceKm(
+                rawPath[i - 1].lat, rawPath[i - 1].lng,
+                rawPath[i].lat, rawPath[i].lng
+            );
+            cum.push(totalDist);
+        }
+
+        var numSamples = Math.max(6, Math.min(targetSamples || 32, 48));
+        if (totalDist < 0.2) {
+            numSamples = 2;
+        }
+
+        // 2. 在總距離上均勻採樣並切出貼合道路彎折的 sub-paths
+        var samplePoints = [];
+        var segments = [];
+        var segIdx = 0;
+
+        function interpolateAtDistance(targetD) {
+            while (segIdx < cum.length - 2 && cum[segIdx + 1] < targetD) {
+                segIdx++;
+            }
+            var d0 = cum[segIdx];
+            var d1 = cum[segIdx + 1];
+            var span = d1 - d0;
+            var frac = span > 1e-9 ? Math.max(0, Math.min(1, (targetD - d0) / span)) : 0;
+            return {
+                lat: rawPath[segIdx].lat + (rawPath[segIdx + 1].lat - rawPath[segIdx].lat) * frac,
+                lng: rawPath[segIdx].lng + (rawPath[segIdx + 1].lng - rawPath[segIdx].lng) * frac,
+                rawIndex: segIdx
+            };
+        }
+
+        for (var s = 0; s < numSamples; s++) {
+            var d = numSamples === 1 ? 0 : (totalDist * s) / (numSamples - 1);
+            var p = interpolateAtDistance(d);
+            samplePoints.push({
+                lat: p.lat,
+                lng: p.lng,
+                distanceFromStartKm: roundTo(d, 2),
+                rawIndex: p.rawIndex
+            });
+        }
+
+        // 3. 建立每兩個採樣點之間保留原始轉彎點的道路分段
+        for (var k = 0; k < samplePoints.length - 1; k++) {
+            var startPt = samplePoints[k];
+            var endPt = samplePoints[k + 1];
+            var subPath = [{ lat: startPt.lat, lng: startPt.lng }];
+
+            for (var r = startPt.rawIndex + 1; r <= endPt.rawIndex; r++) {
+                if (r < rawPath.length) {
+                    subPath.push({ lat: rawPath[r].lat, lng: rawPath[r].lng });
+                }
+            }
+            subPath.push({ lat: endPt.lat, lng: endPt.lng });
+
+            segments.push({
+                index: k,
+                path: subPath,
+                midDistanceKm: roundTo((startPt.distanceFromStartKm + endPt.distanceFromStartKm) / 2, 2)
+            });
+        }
+
+        return {
+            samples: samplePoints,
+            segments: segments,
+            totalDistanceKm: roundTo(totalDist, 2)
+        };
+    }
+
+    function estimateRoute(routeSpec, stations) {
+        if (!routeSpec || !routeSpec.points || routeSpec.points.length < 2) {
+            return { error: "路線採樣點不足（至少需要起點與終點）。" };
+        }
+        if (!stations || stations.length === 0) {
+            return { error: "目前無可用測站資料，無法進行路線推估。" };
+        }
+
+        var mode = routeSpec.mode === "idw" ? "idw" : "wind_idw";
+        var k = routeSpec.k || 4;
+        var samples = [];
+        var cumDist = 0;
+
+        for (var i = 0; i < routeSpec.points.length; i++) {
+            var pt = routeSpec.points[i];
+            var distKm = pt.distanceFromStartKm;
+            if (i > 0 && (distKm === undefined || distKm === null || distKm <= 0)) {
+                var prev = routeSpec.points[i - 1];
+                cumDist += haversineDistanceKm(prev.lat, prev.lng, pt.lat, pt.lng);
+                distKm = cumDist;
+            } else {
+                cumDist = distKm || 0;
+            }
+
+            var est = estimate(pt.lat, pt.lng, stations, mode, k, null);
+            var nearestName = (est.referenceStations && est.referenceStations.length > 0)
+                ? est.referenceStations[0].siteName
+                : "";
+
+            samples.push({
+                index: i,
+                latitude: roundTo(pt.lat, 6),
+                longitude: roundTo(pt.lng, 6),
+                distanceKm: roundTo(distKm, 2),
+                aqi: est.aqi,
+                pm25: est.pm25,
+                pm10: est.pm10,
+                o3: est.o3,
+                status: est.status,
+                color: est.color,
+                nearestStationName: nearestName,
+                nearestDistanceKm: est.nearestDistanceKm,
+                confidenceLevel: est.confidenceLevel
+            });
+        }
+
+        var wAqiSum = 0;
+        var totalSegDist = 0;
+        var wPm25Sum = 0;
+        var totalPm25Dist = 0;
+
+        for (var j = 0; j < samples.length - 1; j++) {
+            var segLen = Math.max(0, samples[j + 1].distanceKm - samples[j].distanceKm);
+            if (segLen > 0) {
+                wAqiSum += ((samples[j].aqi + samples[j + 1].aqi) * 0.5) * segLen;
+                totalSegDist += segLen;
+                if (samples[j].pm25 !== null && samples[j + 1].pm25 !== null) {
+                    wPm25Sum += ((samples[j].pm25 + samples[j + 1].pm25) * 0.5) * segLen;
+                    totalPm25Dist += segLen;
+                }
+            }
+        }
+
+        var avgAqi = totalSegDist > 0
+            ? wAqiSum / totalSegDist
+            : samples.reduce(function (acc, s) { return acc + s.aqi; }, 0) / samples.length;
+
+        var avgPm25 = null;
+        if (totalPm25Dist > 0) {
+            avgPm25 = roundTo(wPm25Sum / totalPm25Dist, 1);
+        } else {
+            var validPm = samples.filter(function (s) { return s.pm25 !== null; });
+            if (validPm.length > 0) {
+                avgPm25 = roundTo(validPm.reduce(function (acc, s) { return acc + s.pm25; }, 0) / validPm.length, 1);
+            }
+        }
+
+        var maxSample = samples[0];
+        var minSample = samples[0];
+        var maxPm25 = null;
+        for (var m = 0; m < samples.length; m++) {
+            if (samples[m].aqi > maxSample.aqi) maxSample = samples[m];
+            if (samples[m].aqi < minSample.aqi) minSample = samples[m];
+            if (samples[m].pm25 !== null && (maxPm25 === null || samples[m].pm25 > maxPm25)) {
+                maxPm25 = samples[m].pm25;
+            }
+        }
+
+        var roundedAvgAqi = roundTo(avgAqi, 1);
+        var totalDist = routeSpec.totalDistanceKm > 0
+            ? roundTo(routeSpec.totalDistanceKm, 2)
+            : samples[samples.length - 1].distanceKm;
+
+        var advice;
+        if (maxSample.aqi <= 50) {
+            advice = "整段路線空氣品質皆為良好，適合騎車、步行或開窗通勤。";
+        } else if (maxSample.aqi <= 100) {
+            advice = "沿途空氣品質大致普通（最高 AQI " + Math.round(maxSample.aqi) + " 出現在約 " + maxSample.distanceKm.toFixed(1) + " km 處），一般民眾可正常通行，極敏感族群可備妥口罩。";
+        } else if (maxSample.aqi <= 150) {
+            advice = "沿途部分路段達敏感族群不健康等級（最高 AQI " + Math.round(maxSample.aqi) + "，約 " + maxSample.distanceKm.toFixed(1) + " km 處），建議騎乘機車／單車配戴口罩，開車切換車內循環。";
+        } else {
+            advice = "警戒：沿途出現高污染路段（最高 AQI " + Math.round(maxSample.aqi) + "，約 " + maxSample.distanceKm.toFixed(1) + " km 處），強烈建議配戴密合度佳的防護口罩並儘量改選替代路線。";
+        }
+
+        return {
+            originName: (routeSpec.originName || "起點 A").trim(),
+            destinationName: (routeSpec.destinationName || "終點 B").trim(),
+            method: mode,
+            methodLabel: mode === "wind_idw" ? "風場加權 IDW" : "標準 IDW（反距離權重）",
+            totalDistanceKm: totalDist,
+            durationText: routeSpec.durationText || "",
+            summary: routeSpec.summary || "",
+            isRoadRoute: !!routeSpec.isRoadRoute,
+            sampleCount: samples.length,
+            averageAqi: roundedAvgAqi,
+            maxAqi: maxSample.aqi,
+            minAqi: minSample.aqi,
+            maxAqiDistanceKm: maxSample.distanceKm,
+            averagePm25: avgPm25,
+            maxPm25: maxPm25 !== null ? roundTo(maxPm25, 1) : null,
+            overallStatus: getStatus(roundedAvgAqi),
+            overallColor: getColor(roundedAvgAqi),
+            exposureAdvice: advice,
+            publishTime: stations[0].publishTime || "",
+            samples: samples
+        };
+    }
+
     global.AqiEstimator = {
         estimate: estimate,
+        estimateRoute: estimateRoute,
+        samplePathWithSegments: samplePathWithSegments,
+        buildCorridorPath: buildCorridorPath,
         getStatus: getStatus,
         getColor: getColor,
         getHealthAdvice: getHealthAdvice,

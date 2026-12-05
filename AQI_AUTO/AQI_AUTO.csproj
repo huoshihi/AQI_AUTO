@@ -208,6 +208,7 @@
     <Content Include="Content\Site.css" />
     <Content Include="Content\aqi-map.css" />
     <Content Include="Scripts\aqi-map.js" />
+    <Content Include="Scripts\route-chart.js" />
     <Content Include="AppSettings.Secrets.example.config" />
     <Content Include="Scripts\bootstrap.bundle.js" />
     <Content Include="Scripts\bootstrap.bundle.min.js" />

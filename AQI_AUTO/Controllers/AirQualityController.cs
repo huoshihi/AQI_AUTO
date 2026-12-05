@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Configuration;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -79,6 +80,50 @@ namespace AirQuality.Controllers
                 2.0,
                 locationName);
 
+            return CamelCaseJson(result);
+        }
+
+        // 批次推估起點 A 至終點 B 沿途路線空品剖面
+        [HttpPost]
+        public async Task<ActionResult> EstimateRoute()
+        {
+            string body;
+            using (var reader = new StreamReader(Request.InputStream, Encoding.UTF8))
+            {
+                body = await reader.ReadToEndAsync();
+            }
+
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                Response.StatusCode = 400;
+                return CamelCaseJson(new { error = "請提供路線採樣點資料。" });
+            }
+
+            RouteEstimateRequest req;
+            try
+            {
+                req = JsonConvert.DeserializeObject<RouteEstimateRequest>(body);
+            }
+            catch
+            {
+                Response.StatusCode = 400;
+                return CamelCaseJson(new { error = "路線資料 JSON 格式不正確。" });
+            }
+
+            if (req == null || req.Points == null || req.Points.Count < 2)
+            {
+                Response.StatusCode = 400;
+                return CamelCaseJson(new { error = "至少需要起點與終點 2 個有效座標。" });
+            }
+
+            var payload = await MoenvService.GetStationsAsync(false);
+            if (payload.Stations == null || payload.Stations.Count == 0)
+            {
+                Response.StatusCode = 503;
+                return CamelCaseJson(new { error = payload.ErrorMessage ?? "目前無法取得測站資料。" });
+            }
+
+            var result = AirQualityEstimator.EstimateRoute(req, payload.Stations);
             return CamelCaseJson(result);
         }
 

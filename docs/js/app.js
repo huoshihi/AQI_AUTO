@@ -1,7 +1,8 @@
 /* =========================================================
    AQI_AUTO - GitHub Pages Static App Controller
-   Reads pre-fetched docs/data/stations.json (0 MOENV quota used per visitor!)
-   and computes IDW / Wind-Aware IDW estimation locally in browser (<1ms).
+   Phase 1: Live 84 stations, free Canvas IDW heatmap, click-anywhere estimation
+   Phase 2: Origin A -> Destination B route AQI estimation, segmented colors,
+            alternative route comparison & interactive profile chart
    ========================================================= */
 (function () {
     "use strict";
@@ -9,6 +10,7 @@
     var state = {
         map: null,
         geocoder: null,
+        directionsService: null,
         infoWindow: null,
         stations: [],
         stationMarkers: [],
@@ -22,10 +24,146 @@
         showStations: true,
         showHeatmap: true,
         showWind: false,
-        lastSelectedPoint: null
+        lastSelectedPoint: null,
+
+        // Phase 2: Route Mode State
+        activeTab: "single", // "single" | "route"
+        travelMode: "DRIVING", // "DRIVING" | "BICYCLING" | "WALKING" | "STRAIGHT"
+        pickingEndpoint: null, // "origin" | "destination" | null
+        originPoint: null, // { lat, lng, name }
+        destPoint: null,   // { lat, lng, name }
+        routeOriginMarker: null,
+        routeDestMarker: null,
+        routePolylines: [],
+        routeHoverMarker: null,
+        routeCandidates: [], // [{ rawPath, summary, durationText, totalDistanceKm, isRoadRoute, segments, result }]
+        activeRouteIndex: 0,
+        profileChart: null,
+        chartMetric: "aqi"
     };
 
     var TAIWAN_CENTER = { lat: 23.82, lng: 120.96 };
+
+    // Built-in free Taiwan major cities & popular landmarks (zero Geocoding quota!)
+    var TAIWAN_PLACES = {
+        "台北": { lat: 25.0478, lng: 121.5170, name: "臺北市中心" },
+        "台北市": { lat: 25.0478, lng: 121.5170, name: "臺北市中心" },
+        "台北車站": { lat: 25.0478, lng: 121.5170, name: "臺北車站" },
+        "台北101": { lat: 25.0339, lng: 121.5645, name: "臺北 101" },
+        "陽明山": { lat: 25.1942, lng: 121.5609, name: "陽明山" },
+        "淡水老街": { lat: 25.1704, lng: 121.4404, name: "淡水老街" },
+        "九份": { lat: 25.1099, lng: 121.8452, name: "九份老街" },
+        "新北": { lat: 25.0123, lng: 121.4657, name: "新北市板橋" },
+        "新北市": { lat: 25.0123, lng: 121.4657, name: "新北市板橋" },
+        "板橋車站": { lat: 25.0143, lng: 121.4637, name: "板橋車站" },
+        "基隆": { lat: 25.1283, lng: 121.7419, name: "基隆市" },
+        "桃園": { lat: 24.9936, lng: 121.3010, name: "桃園市" },
+        "桃園機場": { lat: 25.0797, lng: 121.2342, name: "桃園國際機場" },
+        "新竹": { lat: 24.8017, lng: 120.9716, name: "新竹市" },
+        "新竹車站": { lat: 24.8017, lng: 120.9716, name: "新竹車站" },
+        "竹科": { lat: 24.7820, lng: 121.0070, name: "新竹科學園區" },
+        "苗栗": { lat: 24.5602, lng: 120.8214, name: "苗栗市" },
+        "台中": { lat: 24.1373, lng: 120.6869, name: "臺中市" },
+        "台中市": { lat: 24.1373, lng: 120.6869, name: "臺中市" },
+        "台中車站": { lat: 24.1373, lng: 120.6869, name: "臺中車站" },
+        "逢甲": { lat: 24.1788, lng: 120.6467, name: "逢甲夜市" },
+        "中科": { lat: 24.2124, lng: 120.6197, name: "中部科學園區" },
+        "彰化": { lat: 24.0816, lng: 120.5385, name: "彰化市" },
+        "南投": { lat: 23.9097, lng: 120.6847, name: "南投市" },
+        "日月潭": { lat: 23.8586, lng: 120.9159, name: "日月潭" },
+        "雲林": { lat: 23.7092, lng: 120.4313, name: "雲林縣" },
+        "嘉義": { lat: 23.4791, lng: 120.4412, name: "嘉義市" },
+        "阿里山": { lat: 23.5105, lng: 120.8027, name: "阿里山" },
+        "台南": { lat: 22.9972, lng: 120.2126, name: "臺南市" },
+        "台南市": { lat: 22.9972, lng: 120.2126, name: "臺南市" },
+        "台南車站": { lat: 22.9972, lng: 120.2126, name: "臺南車站" },
+        "南科": { lat: 23.1120, lng: 120.2738, name: "南部科學園區" },
+        "高雄": { lat: 22.6396, lng: 120.3021, name: "高雄市" },
+        "高雄市": { lat: 22.6396, lng: 120.3021, name: "高雄市" },
+        "高雄車站": { lat: 22.6396, lng: 120.3021, name: "高雄車站" },
+        "左營高鐵": { lat: 22.6873, lng: 120.3075, name: "高鐵左營站" },
+        "屏東": { lat: 22.6690, lng: 120.4862, name: "屏東市" },
+        "墾丁": { lat: 21.9449, lng: 120.7987, name: "墾丁" },
+        "宜蘭": { lat: 24.7544, lng: 121.7582, name: "宜蘭市" },
+        "羅東": { lat: 24.6770, lng: 121.7745, name: "羅東" },
+        "花蓮": { lat: 23.9933, lng: 121.6015, name: "花蓮市" },
+        "台東": { lat: 22.7583, lng: 121.1444, name: "臺東市" },
+        "澎湖": { lat: 23.5712, lng: 119.5793, name: "澎湖馬公" },
+        "金門": { lat: 24.4321, lng: 118.3171, name: "金門縣" },
+        "馬祖": { lat: 26.1505, lng: 119.9499, name: "連江縣馬祖" }
+    };
+
+    function lookupLocalTaiwanPlace(text) {
+        var raw = (text || "").trim();
+        if (!raw) return null;
+
+        // 1. Direct coordinate "lat, lng"
+        var coordMatch = raw.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+        if (coordMatch) {
+            return { lat: parseFloat(coordMatch[1]), lng: parseFloat(coordMatch[2]), name: raw };
+        }
+
+        // 2. Built-in popular cities & landmarks (臺 -> 台)
+        var simplified = raw.replace(/臺/g, "台").replace(/\s+/g, "");
+        if (TAIWAN_PLACES[simplified]) {
+            var p = TAIWAN_PLACES[simplified];
+            return { lat: p.lat, lng: p.lng, name: p.name };
+        }
+
+        // 3. Exact station match
+        var norm = raw.replace(/台/g, "臺").replace(/(測站|區|鄉|鎮|市)$/g, "").toLowerCase();
+        var stationMatch = state.stations.find(function (st) {
+            var sn = st.siteName.replace(/台/g, "臺").toLowerCase();
+            return sn === norm || (st.county.replace(/台/g, "臺").toLowerCase() + sn) === raw.replace(/台/g, "臺").toLowerCase();
+        });
+        if (stationMatch) {
+            return {
+                lat: stationMatch.latitude,
+                lng: stationMatch.longitude,
+                name: stationMatch.county + " " + stationMatch.siteName
+            };
+        }
+
+        // 4. County centroid match from live 84 stations
+        var countyNorm = raw.replace(/台/g, "臺").replace(/(縣|市)$/g, "");
+        var countyStations = state.stations.filter(function (st) {
+            return st.county.replace(/台/g, "臺").replace(/(縣|市)$/g, "") === countyNorm;
+        });
+        if (countyStations.length > 0) {
+            var latAvg = 0, lngAvg = 0;
+            for (var i = 0; i < countyStations.length; i++) {
+                latAvg += countyStations[i].latitude;
+                lngAvg += countyStations[i].longitude;
+            }
+            return {
+                lat: latAvg / countyStations.length,
+                lng: lngAvg / countyStations.length,
+                name: countyStations[0].county
+            };
+        }
+
+        // 5. Partial station name match
+        var partial = state.stations.find(function (st) {
+            return st.siteName.replace(/台/g, "臺").toLowerCase().indexOf(norm) !== -1;
+        });
+        if (partial && norm.length >= 2) {
+            return {
+                lat: partial.latitude,
+                lng: partial.longitude,
+                name: partial.county + " " + partial.siteName
+            };
+        }
+
+        return null;
+    }
+
+    function formatDurationMinutes(seconds) {
+        var mins = Math.max(1, Math.round(seconds / 60));
+        if (mins < 60) return "約 " + mins + " 分鐘";
+        var h = Math.floor(mins / 60);
+        var m = mins % 60;
+        return "約 " + h + " 小時 " + (m > 0 ? (m + " 分") : "");
+    }
 
     var CLEAN_MAP_STYLE = [
         { featureType: "poi", elementType: "labels", stylers: [{ visibility: "off" }] },
@@ -86,6 +224,18 @@
         el.classList.remove("show");
     }
 
+    function showRouteNotice(message) {
+        var el = document.getElementById("route-notice");
+        if (!el) return;
+        if (!message) {
+            el.classList.remove("show");
+            el.textContent = "";
+            return;
+        }
+        el.textContent = message;
+        el.classList.add("show");
+    }
+
     window.showMapAlert = showMapAlert;
 
     window.gm_authFailure = function () {
@@ -133,6 +283,32 @@
             url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
             scaledSize: new google.maps.Size(36, 44),
             anchor: new google.maps.Point(18, 43)
+        };
+    }
+
+    function buildEndpointIcon(letter, bgColor) {
+        var svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="46" viewBox="0 0 38 46">' +
+            '<path d="M19 2 C10 2 3 9 3 18 C3 29.5 19 44 19 44 C19 44 35 29.5 35 18 C35 9 28 2 19 2 Z" fill="' + bgColor + '" stroke="#ffffff" stroke-width="2.5"/>' +
+            '<text x="19" y="23" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="800" fill="#ffffff">' + letter + '</text>' +
+            '</svg>';
+        return {
+            url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
+            scaledSize: new google.maps.Size(36, 44),
+            anchor: new google.maps.Point(18, 43)
+        };
+    }
+
+    function buildHoverDotIcon(color) {
+        var svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+            '<circle cx="12" cy="12" r="9" fill="' + color + '" stroke="#0f172a" stroke-width="2.5"/>' +
+            '<circle cx="12" cy="12" r="3.5" fill="#ffffff"/>' +
+            '</svg>';
+        return {
+            url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
+            scaledSize: new google.maps.Size(22, 22),
+            anchor: new google.maps.Point(11, 11)
         };
     }
 
@@ -293,6 +469,7 @@
         });
 
         state.geocoder = new google.maps.Geocoder();
+        state.directionsService = new google.maps.DirectionsService();
         state.infoWindow = new google.maps.InfoWindow();
 
         state.canvasOverlay = createAqiCanvasOverlay();
@@ -305,12 +482,59 @@
         });
 
         state.map.addListener("click", function (event) {
-            runLocalEstimate(event.latLng.lat(), event.latLng.lng(), null);
+            var lat = event.latLng.lat();
+            var lng = event.latLng.lng();
+
+            if (state.activeTab === "route" && state.pickingEndpoint) {
+                setPickedRouteEndpoint(state.pickingEndpoint, lat, lng);
+                return;
+            }
+
+            if (state.activeTab === "route") {
+                // Convenient UX: in route mode, clicking map sets A if empty, else B!
+                if (!state.originPoint) {
+                    setPickedRouteEndpoint("origin", lat, lng);
+                } else if (!state.destPoint) {
+                    setPickedRouteEndpoint("destination", lat, lng);
+                } else {
+                    runLocalEstimate(lat, lng, null);
+                }
+                return;
+            }
+
+            runLocalEstimate(lat, lng, null);
         });
 
+        initProfileChart();
         bindUiEvents();
         loadStaticSnapshot(false);
     };
+
+    function initProfileChart() {
+        var canvas = document.getElementById("route-profile-canvas");
+        if (!canvas || !window.RouteProfileChart) return;
+
+        state.profileChart = new window.RouteProfileChart(canvas, {
+            onHoverSample: function (sample) {
+                showRouteHoverOnMap(sample);
+                updateChartReadout(sample);
+            },
+            onClickSample: function (sample) {
+                if (state.map && sample) {
+                    state.map.panTo({ lat: sample.latitude, lng: sample.longitude });
+                    showRouteHoverOnMap(sample);
+                    updateChartReadout(sample);
+                }
+            },
+            onLeave: function () {
+                hideRouteHoverOnMap();
+            }
+        });
+
+        window.addEventListener("resize", function () {
+            if (state.profileChart) state.profileChart.render();
+        });
+    }
 
     function bindUiEvents() {
         var btnStations = document.getElementById("toggle-stations");
@@ -343,6 +567,13 @@
 
         btnLocate.addEventListener("click", locateCurrentUser);
 
+        // Mode tabs (Single Point vs Route A -> B)
+        var tabSingle = document.getElementById("tab-single-mode");
+        var tabRoute = document.getElementById("tab-route-mode");
+        tabSingle.addEventListener("click", function () { switchSidebarTab("single"); });
+        tabRoute.addEventListener("click", function () { switchSidebarTab("route"); });
+
+        // Algorithm switcher
         var modeWindBtn = document.getElementById("mode-wind-idw");
         var modeIdwBtn = document.getElementById("mode-idw");
         var kSelect = document.getElementById("k-neighbors-select");
@@ -355,6 +586,9 @@
             if (state.lastSelectedPoint) {
                 runLocalEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
             }
+            if (state.routeCandidates.length > 0) {
+                recalculateExistingRoutes();
+            }
         }
 
         modeWindBtn.addEventListener("click", function () { switchMode("wind_idw"); });
@@ -365,8 +599,82 @@
             if (state.lastSelectedPoint) {
                 runLocalEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
             }
+            if (state.routeCandidates.length > 0) {
+                recalculateExistingRoutes();
+            }
         });
 
+        // Route Planner events
+        var originInput = document.getElementById("route-origin-input");
+        var destInput = document.getElementById("route-dest-input");
+        var pickOriginBtn = document.getElementById("btn-pick-origin");
+        var pickDestBtn = document.getElementById("btn-pick-dest");
+        var swapBtn = document.getElementById("btn-swap-endpoints");
+        var calcRouteBtn = document.getElementById("btn-calc-route");
+        var clearRouteBtn = document.getElementById("btn-clear-route");
+
+        originInput.addEventListener("input", function () { state.originPoint = null; });
+        destInput.addEventListener("input", function () { state.destPoint = null; });
+
+        originInput.addEventListener("keydown", function (e) {
+            if (e.key === "Enter") { e.preventDefault(); calculateRouteFromInputs(); }
+        });
+        destInput.addEventListener("keydown", function (e) {
+            if (e.key === "Enter") { e.preventDefault(); calculateRouteFromInputs(); }
+        });
+
+        pickOriginBtn.addEventListener("click", function () {
+            togglePickingEndpoint("origin");
+        });
+        pickDestBtn.addEventListener("click", function () {
+            togglePickingEndpoint("destination");
+        });
+
+        swapBtn.addEventListener("click", function () {
+            var tmpVal = originInput.value;
+            originInput.value = destInput.value;
+            destInput.value = tmpVal;
+            var tmpPt = state.originPoint;
+            state.originPoint = state.destPoint;
+            state.destPoint = tmpPt;
+            if (originInput.value.trim() && destInput.value.trim()) {
+                calculateRouteFromInputs();
+            }
+        });
+
+        var travelChips = document.querySelectorAll(".travel-chip");
+        for (var i = 0; i < travelChips.length; i++) {
+            travelChips[i].addEventListener("click", function () {
+                state.travelMode = this.getAttribute("data-travel") || "DRIVING";
+                for (var j = 0; j < travelChips.length; j++) {
+                    travelChips[j].classList.toggle("active", travelChips[j] === this);
+                }
+                if (originInput.value.trim() && destInput.value.trim()) {
+                    calculateRouteFromInputs();
+                }
+            });
+        }
+
+        calcRouteBtn.addEventListener("click", calculateRouteFromInputs);
+        clearRouteBtn.addEventListener("click", clearRouteState);
+
+        // Chart metric toggle (AQI / PM2.5)
+        var metricAqiBtn = document.getElementById("chart-metric-aqi");
+        var metricPm25Btn = document.getElementById("chart-metric-pm25");
+        metricAqiBtn.addEventListener("click", function () {
+            state.chartMetric = "aqi";
+            metricAqiBtn.classList.add("active");
+            metricPm25Btn.classList.remove("active");
+            if (state.profileChart) state.profileChart.setMetric("aqi");
+        });
+        metricPm25Btn.addEventListener("click", function () {
+            state.chartMetric = "pm25";
+            metricPm25Btn.classList.add("active");
+            metricAqiBtn.classList.remove("active");
+            if (state.profileChart) state.profileChart.setMetric("pm25");
+        });
+
+        // Search bar
         var searchInput = document.getElementById("location-search-input");
         var searchBtn = document.getElementById("location-search-btn");
         var suggBox = document.getElementById("search-suggestions");
@@ -407,6 +715,562 @@
         }
     }
 
+    function switchSidebarTab(tab) {
+        state.activeTab = tab === "route" ? "route" : "single";
+        setPickingEndpoint(null);
+
+        var tabSingle = document.getElementById("tab-single-mode");
+        var tabRoute = document.getElementById("tab-route-mode");
+        var routePanel = document.getElementById("route-panel");
+        var singlePanel = document.getElementById("single-estimate-panel");
+        var refCard = document.getElementById("ref-stations-card");
+
+        tabSingle.classList.toggle("active", state.activeTab === "single");
+        tabRoute.classList.toggle("active", state.activeTab === "route");
+        tabSingle.setAttribute("aria-selected", state.activeTab === "single" ? "true" : "false");
+        tabRoute.setAttribute("aria-selected", state.activeTab === "route" ? "true" : "false");
+
+        routePanel.style.display = state.activeTab === "route" ? "block" : "none";
+        singlePanel.style.display = state.activeTab === "single" ? "block" : "none";
+        if (state.activeTab === "route") {
+            refCard.style.display = "none";
+            if (state.profileChart && state.routeCandidates.length > 0) {
+                setTimeout(function () { state.profileChart.render(); }, 30);
+            }
+        } else if (state.lastSelectedPoint) {
+            refCard.style.display = "block";
+        }
+    }
+
+    function togglePickingEndpoint(which) {
+        if (state.pickingEndpoint === which) {
+            setPickingEndpoint(null);
+        } else {
+            setPickingEndpoint(which);
+        }
+    }
+
+    function setPickingEndpoint(which) {
+        state.pickingEndpoint = which;
+        var pickOriginBtn = document.getElementById("btn-pick-origin");
+        var pickDestBtn = document.getElementById("btn-pick-dest");
+        if (pickOriginBtn) pickOriginBtn.classList.toggle("picking", which === "origin");
+        if (pickDestBtn) pickDestBtn.classList.toggle("picking", which === "destination");
+
+        if (state.map) {
+            state.map.setOptions({ draggableCursor: which ? "crosshair" : null });
+        }
+        if (which === "origin") {
+            showRouteNotice("請直接點擊地圖上任意位置作為「起點 A」。");
+        } else if (which === "destination") {
+            showRouteNotice("請直接點擊地圖上任意位置作為「終點 B」。");
+        }
+    }
+
+    function setPickedRouteEndpoint(which, lat, lng) {
+        var label = lat.toFixed(4) + ", " + lng.toFixed(4);
+        var pt = { lat: lat, lng: lng, name: label };
+
+        if (which === "origin") {
+            state.originPoint = pt;
+            document.getElementById("route-origin-input").value = label;
+            if (state.routeOriginMarker) state.routeOriginMarker.setMap(null);
+            state.routeOriginMarker = new google.maps.Marker({
+                position: { lat: lat, lng: lng },
+                map: state.map,
+                icon: buildEndpointIcon("A", "#16a34a"),
+                title: "起點 A",
+                zIndex: 60
+            });
+        } else {
+            state.destPoint = pt;
+            document.getElementById("route-dest-input").value = label;
+            if (state.routeDestMarker) state.routeDestMarker.setMap(null);
+            state.routeDestMarker = new google.maps.Marker({
+                position: { lat: lat, lng: lng },
+                map: state.map,
+                icon: buildEndpointIcon("B", "#dc2626"),
+                title: "終點 B",
+                zIndex: 60
+            });
+        }
+
+        setPickingEndpoint(null);
+        showRouteNotice("");
+
+        if (state.originPoint && state.destPoint) {
+            calculateRouteFromInputs();
+        }
+    }
+
+    // =========================================================
+    // Phase 2: Route Calculation, Directions + Corridor Fallback
+    // =========================================================
+    function resolveEndpointAsync(text, cachedPoint) {
+        return new Promise(function (resolve, reject) {
+            if (cachedPoint && cachedPoint.lat !== undefined && cachedPoint.lng !== undefined) {
+                resolve(cachedPoint);
+                return;
+            }
+            var trimmed = (text || "").trim();
+            if (!trimmed) {
+                reject(new Error("請輸入起點 A 與終點 B。"));
+                return;
+            }
+
+            // 1. Free local lookup (84 stations + 22 counties + Taiwan landmarks + raw coords)
+            var localHit = lookupLocalTaiwanPlace(trimmed);
+            if (localHit) {
+                resolve(localHit);
+                return;
+            }
+
+            if (!state.geocoder) {
+                reject(new Error("找不到地點「" + trimmed + "」，請輸入台灣縣市／測站名稱，或點「點地圖」直接點選。"));
+                return;
+            }
+
+            var query = (trimmed.indexOf("台灣") !== -1 || trimmed.indexOf("臺灣") !== -1) ? trimmed : "台灣 " + trimmed;
+            state.geocoder.geocode({ address: query, region: "TW" }, function (results, status) {
+                if (status === "OK" && results && results[0]) {
+                    var loc = results[0].geometry.location;
+                    resolve({ lat: loc.lat(), lng: loc.lng(), name: trimmed });
+                } else {
+                    reject(new Error("找不到「" + trimmed + "」，請改輸入台灣縣市／測站／熱門地標（例：淡水、台北車站、台中、高雄），或按「點地圖」直接點選。"));
+                }
+            });
+        });
+    }
+
+    function fetchOsrmRoadRoutes(originPt, destPt, travelMode) {
+        var profile = travelMode === "BICYCLING" ? "bike" : (travelMode === "WALKING" ? "foot" : "driving");
+        var url =
+            "https://router.project-osrm.org/route/v1/" + profile + "/" +
+            originPt.lng.toFixed(6) + "," + originPt.lat.toFixed(6) + ";" +
+            destPt.lng.toFixed(6) + "," + destPt.lat.toFixed(6) +
+            "?overview=full&geometries=geojson&alternatives=true";
+
+        return fetch(url)
+            .then(function (res) {
+                if (!res.ok) throw new Error("OSRM HTTP " + res.status);
+                return res.json();
+            })
+            .then(function (data) {
+                if (!data || data.code !== "Ok" || !data.routes || data.routes.length === 0) {
+                    throw new Error("NoRoadRoute");
+                }
+                return data.routes.map(function (rt, idx) {
+                    var coords = (rt.geometry && rt.geometry.coordinates) || [];
+                    var rawPath = [];
+                    for (var i = 0; i < coords.length; i++) {
+                        rawPath.push({ lat: coords[i][1], lng: coords[i][0] });
+                    }
+                    var totalKm = Math.round((rt.distance / 1000.0) * 100) / 100;
+                    var durationText = formatDurationMinutes(rt.duration || 0);
+                    var legSummary = (rt.legs && rt.legs[0] && rt.legs[0].summary) ? rt.legs[0].summary : "";
+                    var summary = legSummary ? ("路線 " + (idx + 1) + "（" + legSummary + "）") : ("建議道路路線 " + (idx + 1));
+
+                    return {
+                        rawPath: rawPath,
+                        totalKm: totalKm,
+                        durationText: durationText,
+                        summary: summary
+                    };
+                });
+            });
+    }
+
+    function calculateRouteFromInputs() {
+        if (!state.stations.length) {
+            showRouteNotice("測站資料尚未載入完成，請稍候再試。");
+            return;
+        }
+
+        var originText = document.getElementById("route-origin-input").value.trim();
+        var destText = document.getElementById("route-dest-input").value.trim();
+        var statusBadge = document.getElementById("route-status-badge");
+        statusBadge.textContent = "規劃計算中...";
+        showRouteNotice("");
+        hideMapAlert();
+
+        Promise.all([
+            resolveEndpointAsync(originText, state.originPoint),
+            resolveEndpointAsync(destText, state.destPoint)
+        ]).then(function (pair) {
+            state.originPoint = pair[0];
+            state.destPoint = pair[1];
+
+            if (state.travelMode === "STRAIGHT") {
+                runStraightCorridorRoute(state.originPoint, state.destPoint, null);
+                return;
+            }
+
+            // Use free OpenStreetMap OSRM routing (real Taiwan highways/streets, zero Google Billing required!)
+            fetchOsrmRoadRoutes(state.originPoint, state.destPoint, state.travelMode)
+                .then(function (osrmRoutes) {
+                    processOsrmRoutes(osrmRoutes, state.originPoint, state.destPoint);
+                })
+                .catch(function () {
+                    runStraightCorridorRoute(
+                        state.originPoint,
+                        state.destPoint,
+                        "查無連續道路路徑（例如跨海離島），已自動切換為「兩地直線空品剖面」推估。"
+                    );
+                });
+        }).catch(function (err) {
+            statusBadge.textContent = "";
+            showRouteNotice(err.message);
+        });
+    }
+
+    function processOsrmRoutes(osrmRoutes, originPt, destPt) {
+        var candidates = [];
+        for (var i = 0; i < osrmRoutes.length; i++) {
+            var rt = osrmRoutes[i];
+            if (!rt.rawPath || rt.rawPath.length < 2) continue;
+
+            var sampled = window.AqiEstimator.samplePathWithSegments(rt.rawPath, 36);
+            var est = window.AqiEstimator.estimateRoute({
+                originName: originPt.name,
+                destinationName: destPt.name,
+                mode: state.mode,
+                k: state.k,
+                totalDistanceKm: rt.totalKm || sampled.totalDistanceKm,
+                durationText: rt.durationText,
+                summary: rt.summary,
+                isRoadRoute: true,
+                points: sampled.samples
+            }, state.stations);
+
+            candidates.push({
+                rawPath: rt.rawPath,
+                summary: rt.summary,
+                durationText: rt.durationText,
+                totalDistanceKm: est.totalDistanceKm,
+                isRoadRoute: true,
+                segments: sampled.segments,
+                samplesInput: sampled.samples,
+                result: est
+            });
+        }
+
+        if (candidates.length === 0) {
+            runStraightCorridorRoute(originPt, destPt, "無法解析道路折點，已自動切換為直線剖面推估。");
+            return;
+        }
+        applyRouteCandidates(candidates, "");
+    }
+
+    function runStraightCorridorRoute(originPt, destPt, noticeMsg) {
+        var rawPath = window.AqiEstimator.buildCorridorPath(originPt, destPt, 28);
+        var sampled = window.AqiEstimator.samplePathWithSegments(rawPath, 28);
+        var est = window.AqiEstimator.estimateRoute({
+            originName: originPt.name,
+            destinationName: destPt.name,
+            mode: state.mode,
+            k: state.k,
+            totalDistanceKm: sampled.totalDistanceKm,
+            durationText: "直線剖面",
+            summary: "兩地直線剖面",
+            isRoadRoute: false,
+            points: sampled.samples
+        }, state.stations);
+
+        var candidates = [{
+            rawPath: rawPath,
+            summary: "兩地直線剖面",
+            durationText: "直線距離",
+            totalDistanceKm: est.totalDistanceKm,
+            isRoadRoute: false,
+            segments: sampled.segments,
+            samplesInput: sampled.samples,
+            result: est
+        }];
+
+        applyRouteCandidates(candidates, noticeMsg || "");
+    }
+
+    function recalculateExistingRoutes() {
+        if (!state.routeCandidates.length) return;
+        for (var i = 0; i < state.routeCandidates.length; i++) {
+            var c = state.routeCandidates[i];
+            c.result = window.AqiEstimator.estimateRoute({
+                originName: c.result.originName,
+                destinationName: c.result.destinationName,
+                mode: state.mode,
+                k: state.k,
+                totalDistanceKm: c.totalDistanceKm,
+                durationText: c.durationText,
+                summary: c.summary,
+                isRoadRoute: c.isRoadRoute,
+                points: c.samplesInput
+            }, state.stations);
+        }
+        renderRouteAlternatives();
+        selectActiveRoute(state.activeRouteIndex, false);
+    }
+
+    function applyRouteCandidates(candidates, noticeMsg) {
+        state.routeCandidates = candidates;
+        // Pick cleanest (lowest average AQI) route by default
+        var bestIdx = 0;
+        for (var i = 1; i < candidates.length; i++) {
+            if (candidates[i].result.averageAqi < candidates[bestIdx].result.averageAqi) {
+                bestIdx = i;
+            }
+        }
+        state.activeRouteIndex = bestIdx;
+
+        document.getElementById("route-status-badge").textContent =
+            candidates[0].isRoadRoute ? ("找到 " + candidates.length + " 條路線") : "直線剖面推估";
+        showRouteNotice(noticeMsg);
+        document.getElementById("route-results-wrap").style.display = "block";
+
+        renderRouteAlternatives();
+        selectActiveRoute(bestIdx, true);
+    }
+
+    function renderRouteAlternatives() {
+        var listEl = document.getElementById("route-alt-list");
+        if (!listEl) return;
+
+        var bestAvg = Infinity;
+        for (var i = 0; i < state.routeCandidates.length; i++) {
+            if (state.routeCandidates[i].result.averageAqi < bestAvg) {
+                bestAvg = state.routeCandidates[i].result.averageAqi;
+            }
+        }
+
+        var html = "";
+        for (var j = 0; j < state.routeCandidates.length; j++) {
+            var c = state.routeCandidates[j];
+            var r = c.result;
+            var isCleanest = state.routeCandidates.length > 1 && r.averageAqi <= bestAvg + 0.05;
+            var isActive = j === state.activeRouteIndex;
+
+            html +=
+                '<div class="route-alt-card' + (isActive ? ' active' : '') + '" data-route-idx="' + j + '">' +
+                '<div class="route-alt-top">' +
+                '<span class="route-alt-title">' + escapeHtml(c.summary) + '</span>' +
+                (isCleanest ? '<span class="cleanest-badge">🌿 空氣較佳</span>' : '<span class="muted-text">' + escapeHtml(r.overallStatus) + '</span>') +
+                '</div>' +
+                '<div class="route-alt-meta">' +
+                '<span>' + r.totalDistanceKm.toFixed(1) + ' km' + (c.durationText ? (' · ' + escapeHtml(c.durationText)) : '') + '</span>' +
+                '<span>平均 <strong style="color:' + r.overallColor + ';">AQI ' + r.averageAqi + '</strong> / 最高 ' + Math.round(r.maxAqi) + '</span>' +
+                '</div></div>';
+        }
+        listEl.innerHTML = html;
+
+        var cards = listEl.querySelectorAll(".route-alt-card");
+        for (var k = 0; k < cards.length; k++) {
+            cards[k].addEventListener("click", function () {
+                var idx = parseInt(this.getAttribute("data-route-idx"), 10);
+                selectActiveRoute(idx, false);
+            });
+        }
+    }
+
+    function selectActiveRoute(idx, shouldFitBounds) {
+        if (idx < 0 || idx >= state.routeCandidates.length) return;
+        state.activeRouteIndex = idx;
+
+        var cards = document.querySelectorAll(".route-alt-card");
+        for (var i = 0; i < cards.length; i++) {
+            cards[i].classList.toggle("active", i === idx);
+        }
+
+        var active = state.routeCandidates[idx];
+        var r = active.result;
+
+        var avgEl = document.getElementById("route-avg-aqi");
+        avgEl.textContent = r.averageAqi;
+        avgEl.style.color = r.overallColor;
+
+        var maxEl = document.getElementById("route-max-aqi");
+        maxEl.textContent = Math.round(r.maxAqi);
+        maxEl.style.color = window.AqiEstimator.getColor(r.maxAqi);
+        document.getElementById("route-max-lbl").textContent = "最高 AQI (" + r.maxAqiDistanceKm.toFixed(1) + "km)";
+
+        document.getElementById("route-avg-pm25").textContent = r.averagePm25 !== null ? (r.averagePm25 + " μg") : "--";
+        document.getElementById("route-advice-box").textContent = r.exposureAdvice;
+
+        drawRoutesOnMap(shouldFitBounds);
+
+        if (state.profileChart) {
+            state.profileChart.setData(r.samples, state.chartMetric);
+        }
+        document.getElementById("chart-hover-readout").innerHTML =
+            '<span>👆 移動滑鼠或點擊折線圖，可即時對應地圖上的里程位置</span>';
+    }
+
+    function clearRouteGraphics() {
+        for (var i = 0; i < state.routePolylines.length; i++) {
+            state.routePolylines[i].setMap(null);
+        }
+        state.routePolylines = [];
+        if (state.routeOriginMarker) {
+            state.routeOriginMarker.setMap(null);
+            state.routeOriginMarker = null;
+        }
+        if (state.routeDestMarker) {
+            state.routeDestMarker.setMap(null);
+            state.routeDestMarker = null;
+        }
+        hideRouteHoverOnMap();
+    }
+
+    function clearRouteState() {
+        clearRouteGraphics();
+        state.originPoint = null;
+        state.destPoint = null;
+        state.routeCandidates = [];
+        state.activeRouteIndex = 0;
+        setPickingEndpoint(null);
+        document.getElementById("route-origin-input").value = "";
+        document.getElementById("route-dest-input").value = "";
+        document.getElementById("route-status-badge").textContent = "";
+        document.getElementById("route-results-wrap").style.display = "none";
+        showRouteNotice("");
+    }
+
+    function drawRoutesOnMap(shouldFitBounds) {
+        clearRouteGraphics();
+        clearEstimationGraphics();
+
+        if (!state.routeCandidates.length) return;
+        var active = state.routeCandidates[state.activeRouteIndex];
+        var samples = active.result.samples;
+
+        // 1. Draw non-active alternative routes as subtle clickable dashed gray lines
+        for (var a = 0; a < state.routeCandidates.length; a++) {
+            if (a === state.activeRouteIndex) continue;
+            (function (altIdx, cand) {
+                var altLine = new google.maps.Polyline({
+                    path: cand.rawPath,
+                    strokeColor: "#64748b",
+                    strokeOpacity: 0.45,
+                    strokeWeight: 5,
+                    map: state.map,
+                    zIndex: 20
+                });
+                altLine.addListener("click", function () {
+                    selectActiveRoute(altIdx, false);
+                });
+                state.routePolylines.push(altLine);
+            })(a, state.routeCandidates[a]);
+        }
+
+        // 2. White outer casing for crisp visual contrast
+        var casing = new google.maps.Polyline({
+            path: active.rawPath,
+            strokeColor: "#ffffff",
+            strokeOpacity: 0.92,
+            strokeWeight: 9,
+            map: state.map,
+            zIndex: 28
+        });
+        state.routePolylines.push(casing);
+
+        // 3. Draw AQI color-coded segments hugging actual road curves
+        for (var s = 0; s < active.segments.length; s++) {
+            (function (segIdx) {
+                var seg = active.segments[segIdx];
+                var s1 = samples[segIdx];
+                var s2 = samples[segIdx + 1] || s1;
+                var segAqi = (s1.aqi + s2.aqi) * 0.5;
+                var segColor = window.AqiEstimator.getColor(segAqi);
+
+                var segLine = new google.maps.Polyline({
+                    path: seg.path,
+                    strokeColor: segColor,
+                    strokeOpacity: 0.96,
+                    strokeWeight: 5.5,
+                    map: state.map,
+                    zIndex: 32
+                });
+
+                segLine.addListener("click", function (ev) {
+                    if (state.profileChart) state.profileChart.setActiveIndex(segIdx);
+                    showRouteHoverOnMap(s1);
+                    updateChartReadout(s1);
+                    var infoHtml =
+                        '<div style="font-family:Segoe UI,Microsoft JhengHei,sans-serif;font-size:12.5px;min-width:170px;">' +
+                        '<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">沿途里程約 ' + s1.distanceKm.toFixed(1) + ' km</div>' +
+                        '<div><span style="background:' + s1.color + ';color:#fff;font-weight:700;padding:1px 8px;border-radius:999px;">AQI ' + Math.round(s1.aqi) + '</span> ' + escapeHtml(s1.status) + '</div>' +
+                        '<div style="color:#475569;margin-top:4px;">PM2.5：' + (s1.pm25 !== null ? s1.pm25 + ' μg/m³' : '--') + '<br/>鄰近測站：' + escapeHtml(s1.nearestStationName) + ' (' + s1.nearestDistanceKm + 'km)</div>' +
+                        '</div>';
+                    state.infoWindow.setContent(infoHtml);
+                    state.infoWindow.setPosition(ev.latLng);
+                    state.infoWindow.open(state.map);
+                });
+
+                state.routePolylines.push(segLine);
+            })(s);
+        }
+
+        // 4. Origin A & Destination B markers
+        var firstPt = samples[0];
+        var lastPt = samples[samples.length - 1];
+        state.routeOriginMarker = new google.maps.Marker({
+            position: { lat: firstPt.latitude, lng: firstPt.longitude },
+            map: state.map,
+            icon: buildEndpointIcon("A", "#16a34a"),
+            title: "起點 A：" + active.result.originName + "（AQI " + Math.round(firstPt.aqi) + "）",
+            zIndex: 60
+        });
+        state.routeDestMarker = new google.maps.Marker({
+            position: { lat: lastPt.latitude, lng: lastPt.longitude },
+            map: state.map,
+            icon: buildEndpointIcon("B", "#dc2626"),
+            title: "終點 B：" + active.result.destinationName + "（AQI " + Math.round(lastPt.aqi) + "）",
+            zIndex: 60
+        });
+
+        if (shouldFitBounds) {
+            var bounds = new google.maps.LatLngBounds();
+            for (var b = 0; b < active.rawPath.length; b++) {
+                bounds.extend(active.rawPath[b]);
+            }
+            state.map.fitBounds(bounds, { top: 75, right: 40, bottom: 75, left: 40 });
+        }
+    }
+
+    function showRouteHoverOnMap(sample) {
+        if (!sample || !state.map) return;
+        var pos = { lat: sample.latitude, lng: sample.longitude };
+        if (!state.routeHoverMarker) {
+            state.routeHoverMarker = new google.maps.Marker({
+                position: pos,
+                map: state.map,
+                icon: buildHoverDotIcon(sample.color),
+                clickable: false,
+                zIndex: 70
+            });
+        } else {
+            state.routeHoverMarker.setPosition(pos);
+            state.routeHoverMarker.setIcon(buildHoverDotIcon(sample.color));
+            state.routeHoverMarker.setMap(state.map);
+        }
+    }
+
+    function hideRouteHoverOnMap() {
+        if (state.routeHoverMarker) {
+            state.routeHoverMarker.setMap(null);
+        }
+    }
+
+    function updateChartReadout(sample) {
+        var el = document.getElementById("chart-hover-readout");
+        if (!el || !sample) return;
+        var pmText = sample.pm25 !== null && sample.pm25 !== undefined ? (sample.pm25 + " μg/m³") : "--";
+        el.innerHTML =
+            '<span><strong>' + sample.distanceKm.toFixed(1) + ' km</strong>｜鄰近 ' + escapeHtml(sample.nearestStationName || "--") + '</span>' +
+            '<span><strong style="color:' + sample.color + ';">AQI ' + Math.round(sample.aqi) + '</strong> (' + escapeHtml(sample.status) + ') · PM2.5 ' + pmText + '</span>';
+    }
+
+    // =========================================================
+    // Search & Geolocation
+    // =========================================================
     function renderStationSuggestions(keyword) {
         var suggBox = document.getElementById("search-suggestions");
         if (!keyword || state.stations.length === 0) {
@@ -449,6 +1313,7 @@
                     var lat = parseFloat(this.getAttribute("data-lat"));
                     var lng = parseFloat(this.getAttribute("data-lng"));
                     var name = this.getAttribute("data-name");
+                    switchSidebarTab("single");
                     state.map.panTo({ lat: lat, lng: lng });
                     state.map.setZoom(12);
                     runLocalEstimate(lat, lng, name);
@@ -459,14 +1324,12 @@
 
     function performLocationSearch(keyword) {
         if (!keyword) return;
-        var normalized = keyword.replace(/台/g, "臺").toLowerCase();
-        var exact = state.stations.find(function (st) {
-            return st.siteName.replace(/台/g, "臺").toLowerCase() === normalized;
-        });
-        if (exact) {
-            state.map.panTo({ lat: exact.latitude, lng: exact.longitude });
+        switchSidebarTab("single");
+        var localHit = lookupLocalTaiwanPlace(keyword);
+        if (localHit) {
+            state.map.panTo({ lat: localHit.lat, lng: localHit.lng });
             state.map.setZoom(12);
-            runLocalEstimate(exact.latitude, exact.longitude, exact.county + " " + exact.siteName + "測站");
+            runLocalEstimate(localHit.lat, localHit.lng, localHit.name);
             return;
         }
         geocodeAndEstimate(keyword);
@@ -479,6 +1342,7 @@
         state.geocoder.geocode({ address: searchQuery, region: "TW" }, function (results, status) {
             if (status === "OK" && results && results[0]) {
                 var loc = results[0].geometry.location;
+                switchSidebarTab("single");
                 state.map.panTo({ lat: loc.lat(), lng: loc.lng() });
                 state.map.setZoom(13);
                 runLocalEstimate(loc.lat(), loc.lng(), query);
@@ -502,7 +1366,14 @@
                 var lng = pos.coords.longitude;
                 state.map.panTo({ lat: lat, lng: lng });
                 state.map.setZoom(13);
-                runLocalEstimate(lat, lng, "我目前的位置");
+                if (state.activeTab === "route" && !state.originPoint) {
+                    setPickedRouteEndpoint("origin", lat, lng);
+                    document.getElementById("route-origin-input").value = "我目前的位置";
+                    state.originPoint.name = "我目前的位置";
+                } else {
+                    switchSidebarTab("single");
+                    runLocalEstimate(lat, lng, "我目前的位置");
+                }
             },
             function () {
                 showMapAlert("無法取得目前位置（可能未授予定位權限），你可以直接點擊地圖任意處進行推估。");
@@ -511,6 +1382,9 @@
         );
     }
 
+    // =========================================================
+    // Load Static Hourly Snapshot
+    // =========================================================
     function loadStaticSnapshot(bustCache) {
         var badge = document.getElementById("data-status-badge");
         badge.textContent = "載入快照中...";
@@ -536,6 +1410,9 @@
                 if (state.canvasOverlay && state.showHeatmap) state.canvasOverlay.draw();
                 if (state.lastSelectedPoint) {
                     runLocalEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
+                }
+                if (state.routeCandidates.length > 0) {
+                    recalculateExistingRoutes();
                 }
             })
             .catch(function (err) {
@@ -603,6 +1480,20 @@
                 });
 
                 marker.addListener("click", function () {
+                    if (state.activeTab === "route" && state.pickingEndpoint) {
+                        var which = state.pickingEndpoint;
+                        setPickedRouteEndpoint(which, st.latitude, st.longitude);
+                        var stLabel = st.county + " " + st.siteName;
+                        if (which === "origin") {
+                            document.getElementById("route-origin-input").value = stLabel;
+                            state.originPoint.name = stLabel;
+                        } else {
+                            document.getElementById("route-dest-input").value = stLabel;
+                            state.destPoint.name = stLabel;
+                        }
+                        return;
+                    }
+
                     var windInfo = st.windSpeed !== null
                         ? (escapeHtml(st.windDirectionText) + " " + st.windSpeed + " m/s")
                         : "無風場資料";
@@ -623,7 +1514,9 @@
 
                     state.infoWindow.setContent(html);
                     state.infoWindow.open(state.map, marker);
-                    runLocalEstimate(st.latitude, st.longitude, st.county + " " + st.siteName + "測站");
+                    if (state.activeTab === "single") {
+                        runLocalEstimate(st.latitude, st.longitude, st.county + " " + st.siteName + "測站");
+                    }
                 });
 
                 state.stationMarkers.push(marker);
@@ -651,6 +1544,9 @@
         }
     }
 
+    // =========================================================
+    // Single-Point Estimation Graphics & Rendering
+    // =========================================================
     function clearEstimationGraphics() {
         if (state.targetMarker) {
             state.targetMarker.setMap(null);
@@ -744,7 +1640,9 @@
     function renderEstimateResult(data) {
         document.getElementById("estimate-empty").style.display = "none";
         document.getElementById("estimate-content").style.display = "block";
-        document.getElementById("ref-stations-card").style.display = "block";
+        if (state.activeTab === "single") {
+            document.getElementById("ref-stations-card").style.display = "block";
+        }
 
         document.getElementById("estimate-method-tag").textContent = data.methodLabel;
         document.getElementById("est-location-name").textContent = data.locationName;
@@ -845,7 +1743,6 @@
         }
     }
 
-    // Dynamically load Google Maps JS SDK using config.js
     document.addEventListener("DOMContentLoaded", function () {
         var key = window.AQI_STATIC_CONFIG && window.AQI_STATIC_CONFIG.googleMapsApiKey;
         if (!key) {

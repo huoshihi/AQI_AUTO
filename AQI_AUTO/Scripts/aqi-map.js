@@ -1,8 +1,8 @@
 /* =========================================================
-   AQI_AUTO - Google Maps Real-Time & Spatial Estimation Client
-   - Uses Google Maps JS API (free tier) + optional Geocoder on submit
-   - Custom free HTML5 Canvas IDW interpolation heatmap overlay
-   - Click anywhere to estimate unmonitored AQI via backend API
+   AQI_AUTO - ASP.NET MVC 5 Google Maps Real-Time & Route Client
+   Phase 1: 84 live stations, free Canvas heatmap, single-point estimation
+   Phase 2: Origin A -> Destination B route AQI estimation via
+            POST /AirQuality/EstimateRoute, segmented coloring & profile chart
    ========================================================= */
 (function () {
     "use strict";
@@ -10,6 +10,7 @@
     var state = {
         map: null,
         geocoder: null,
+        directionsService: null,
         infoWindow: null,
         stations: [],
         stationMarkers: [],
@@ -23,12 +24,118 @@
         showStations: true,
         showHeatmap: true,
         showWind: false,
-        lastSelectedPoint: null
+        lastSelectedPoint: null,
+
+        // Phase 2: Route Mode State
+        activeTab: "single",
+        travelMode: "DRIVING",
+        pickingEndpoint: null,
+        originPoint: null,
+        destPoint: null,
+        routeOriginMarker: null,
+        routeDestMarker: null,
+        routePolylines: [],
+        routeHoverMarker: null,
+        routeCandidates: [],
+        activeRouteIndex: 0,
+        profileChart: null,
+        chartMetric: "aqi"
     };
 
     var TAIWAN_CENTER = { lat: 23.82, lng: 120.96 };
 
-    // Clean muted basemap so AQI colors stand out clearly
+    var TAIWAN_PLACES = {
+        "台北": { lat: 25.0478, lng: 121.5170, name: "臺北市中心" },
+        "台北市": { lat: 25.0478, lng: 121.5170, name: "臺北市中心" },
+        "台北車站": { lat: 25.0478, lng: 121.5170, name: "臺北車站" },
+        "台北101": { lat: 25.0339, lng: 121.5645, name: "臺北 101" },
+        "陽明山": { lat: 25.1942, lng: 121.5609, name: "陽明山" },
+        "淡水老街": { lat: 25.1704, lng: 121.4404, name: "淡水老街" },
+        "九份": { lat: 25.1099, lng: 121.8452, name: "九份老街" },
+        "新北": { lat: 25.0123, lng: 121.4657, name: "新北市板橋" },
+        "新北市": { lat: 25.0123, lng: 121.4657, name: "新北市板橋" },
+        "板橋車站": { lat: 25.0143, lng: 121.4637, name: "板橋車站" },
+        "基隆": { lat: 25.1283, lng: 121.7419, name: "基隆市" },
+        "桃園": { lat: 24.9936, lng: 121.3010, name: "桃園市" },
+        "桃園機場": { lat: 25.0797, lng: 121.2342, name: "桃園國際機場" },
+        "新竹": { lat: 24.8017, lng: 120.9716, name: "新竹市" },
+        "新竹車站": { lat: 24.8017, lng: 120.9716, name: "新竹車站" },
+        "竹科": { lat: 24.7820, lng: 121.0070, name: "新竹科學園區" },
+        "苗栗": { lat: 24.5602, lng: 120.8214, name: "苗栗市" },
+        "台中": { lat: 24.1373, lng: 120.6869, name: "臺中市" },
+        "台中市": { lat: 24.1373, lng: 120.6869, name: "臺中市" },
+        "台中車站": { lat: 24.1373, lng: 120.6869, name: "臺中車站" },
+        "逢甲": { lat: 24.1788, lng: 120.6467, name: "逢甲夜市" },
+        "中科": { lat: 24.2124, lng: 120.6197, name: "中部科學園區" },
+        "彰化": { lat: 24.0816, lng: 120.5385, name: "彰化市" },
+        "南投": { lat: 23.9097, lng: 120.6847, name: "南投市" },
+        "日月潭": { lat: 23.8586, lng: 120.9159, name: "日月潭" },
+        "雲林": { lat: 23.7092, lng: 120.4313, name: "雲林縣" },
+        "嘉義": { lat: 23.4791, lng: 120.4412, name: "嘉義市" },
+        "阿里山": { lat: 23.5105, lng: 120.8027, name: "阿里山" },
+        "台南": { lat: 22.9972, lng: 120.2126, name: "臺南市" },
+        "台南市": { lat: 22.9972, lng: 120.2126, name: "臺南市" },
+        "台南車站": { lat: 22.9972, lng: 120.2126, name: "臺南車站" },
+        "南科": { lat: 23.1120, lng: 120.2738, name: "南部科學園區" },
+        "高雄": { lat: 22.6396, lng: 120.3021, name: "高雄市" },
+        "高雄市": { lat: 22.6396, lng: 120.3021, name: "高雄市" },
+        "高雄車站": { lat: 22.6396, lng: 120.3021, name: "高雄車站" },
+        "左營高鐵": { lat: 22.6873, lng: 120.3075, name: "高鐵左營站" },
+        "屏東": { lat: 22.6690, lng: 120.4862, name: "屏東市" },
+        "墾丁": { lat: 21.9449, lng: 120.7987, name: "墾丁" },
+        "宜蘭": { lat: 24.7544, lng: 121.7582, name: "宜蘭市" },
+        "羅東": { lat: 24.6770, lng: 121.7745, name: "羅東" },
+        "花蓮": { lat: 23.9933, lng: 121.6015, name: "花蓮市" },
+        "台東": { lat: 22.7583, lng: 121.1444, name: "臺東市" },
+        "澎湖": { lat: 23.5712, lng: 119.5793, name: "澎湖馬公" },
+        "金門": { lat: 24.4321, lng: 118.3171, name: "金門縣" },
+        "馬祖": { lat: 26.1505, lng: 119.9499, name: "連江縣馬祖" }
+    };
+
+    function lookupLocalTaiwanPlace(text) {
+        var raw = (text || "").trim();
+        if (!raw) return null;
+        var coordMatch = raw.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+        if (coordMatch) return { lat: parseFloat(coordMatch[1]), lng: parseFloat(coordMatch[2]), name: raw };
+
+        var simplified = raw.replace(/臺/g, "台").replace(/\s+/g, "");
+        if (TAIWAN_PLACES[simplified]) {
+            var p = TAIWAN_PLACES[simplified];
+            return { lat: p.lat, lng: p.lng, name: p.name };
+        }
+
+        var norm = raw.replace(/台/g, "臺").replace(/(測站|區|鄉|鎮|市)$/g, "").toLowerCase();
+        var stationMatch = state.stations.find(function (st) {
+            var sn = st.siteName.replace(/台/g, "臺").toLowerCase();
+            return sn === norm || (st.county.replace(/台/g, "臺").toLowerCase() + sn) === raw.replace(/台/g, "臺").toLowerCase();
+        });
+        if (stationMatch) return { lat: stationMatch.latitude, lng: stationMatch.longitude, name: stationMatch.county + " " + stationMatch.siteName };
+
+        var countyNorm = raw.replace(/台/g, "臺").replace(/(縣|市)$/g, "");
+        var countyStations = state.stations.filter(function (st) {
+            return st.county.replace(/台/g, "臺").replace(/(縣|市)$/g, "") === countyNorm;
+        });
+        if (countyStations.length > 0) {
+            var latAvg = 0, lngAvg = 0;
+            for (var i = 0; i < countyStations.length; i++) { latAvg += countyStations[i].latitude; lngAvg += countyStations[i].longitude; }
+            return { lat: latAvg / countyStations.length, lng: lngAvg / countyStations.length, name: countyStations[0].county };
+        }
+
+        var partial = state.stations.find(function (st) {
+            return st.siteName.replace(/台/g, "臺").toLowerCase().indexOf(norm) !== -1;
+        });
+        if (partial && norm.length >= 2) return { lat: partial.latitude, lng: partial.longitude, name: partial.county + " " + partial.siteName };
+        return null;
+    }
+
+    function formatDurationMinutes(seconds) {
+        var mins = Math.max(1, Math.round(seconds / 60));
+        if (mins < 60) return "約 " + mins + " 分鐘";
+        var h = Math.floor(mins / 60);
+        var m = mins % 60;
+        return "約 " + h + " 小時 " + (m > 0 ? (m + " 分") : "");
+    }
+
     var CLEAN_MAP_STYLE = [
         { featureType: "poi", elementType: "labels", stylers: [{ visibility: "off" }] },
         { featureType: "transit", elementType: "labels", stylers: [{ visibility: "off" }] },
@@ -48,6 +155,16 @@
             .replace(/'/g, "&#39;");
     }
 
+    function haversineKm(lat1, lng1, lat2, lng2) {
+        var r = 6371.0;
+        var dLat = (lat2 - lat1) * Math.PI / 180;
+        var dLng = (lng2 - lng1) * Math.PI / 180;
+        var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
     function getAqiColor(aqi) {
         if (aqi <= 50) return "#16a34a";
         if (aqi <= 100) return "#eab308";
@@ -58,7 +175,6 @@
     }
 
     function getAqiRgb(aqi) {
-        // Smooth gradient through Taiwan AQI color bands
         var stops = [
             { v: 0, r: 22, g: 163, b: 74 },
             { v: 50, r: 34, g: 197, b: 94 },
@@ -98,14 +214,24 @@
         el.classList.remove("show");
     }
 
+    function showRouteNotice(message) {
+        var el = document.getElementById("route-notice");
+        if (!el) return;
+        if (!message) {
+            el.classList.remove("show");
+            el.textContent = "";
+            return;
+        }
+        el.textContent = message;
+        el.classList.add("show");
+    }
+
     window.showMapAlert = showMapAlert;
 
-    // Catch Google Maps API key / billing / referrer issues gracefully
     window.gm_authFailure = function () {
         showMapAlert("Google Maps API 驗證失敗。請確認測試用 Key 已在 Google Cloud Console 啟用「Maps JavaScript API」（及「Geocoding API」），且網域限制允許目前 localhost 網址。");
     };
 
-    // SVG circular marker with crisp AQI number
     function buildStationMarkerIcon(aqi, color) {
         var textColor = (aqi > 50 && aqi <= 100) ? "#1e293b" : "#ffffff";
         var label = Math.round(aqi);
@@ -121,8 +247,7 @@
         };
     }
 
-    // Wind arrow SVG pointing in transport direction (windDirection + 180 deg)
-    function buildWindMarkerIcon(windDirection, windSpeed) {
+    function buildWindMarkerIcon(windDirection) {
         var blowTo = (windDirection + 180) % 360;
         var svg =
             '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="38" viewBox="0 0 38 38">' +
@@ -151,9 +276,100 @@
         };
     }
 
-    // =========================================================
-    // Custom Free Canvas IDW Overlay (0 extra Google API cost!)
-    // =========================================================
+    function buildEndpointIcon(letter, bgColor) {
+        var svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="46" viewBox="0 0 38 46">' +
+            '<path d="M19 2 C10 2 3 9 3 18 C3 29.5 19 44 19 44 C19 44 35 29.5 35 18 C35 9 28 2 19 2 Z" fill="' + bgColor + '" stroke="#ffffff" stroke-width="2.5"/>' +
+            '<text x="19" y="23" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="800" fill="#ffffff">' + letter + '</text>' +
+            '</svg>';
+        return {
+            url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
+            scaledSize: new google.maps.Size(36, 44),
+            anchor: new google.maps.Point(18, 43)
+        };
+    }
+
+    function buildHoverDotIcon(color) {
+        var svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+            '<circle cx="12" cy="12" r="9" fill="' + color + '" stroke="#0f172a" stroke-width="2.5"/>' +
+            '<circle cx="12" cy="12" r="3.5" fill="#ffffff"/>' +
+            '</svg>';
+        return {
+            url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
+            scaledSize: new google.maps.Size(22, 22),
+            anchor: new google.maps.Point(11, 11)
+        };
+    }
+
+    function buildCorridorPath(origin, dest, steps) {
+        var n = Math.max(2, steps || 28);
+        var pts = [];
+        for (var i = 0; i <= n; i++) {
+            var t = i / n;
+            pts.push({
+                lat: origin.lat + (dest.lat - origin.lat) * t,
+                lng: origin.lng + (dest.lng - origin.lng) * t
+            });
+        }
+        return pts;
+    }
+
+    function samplePathWithSegments(rawPath, targetSamples) {
+        var cum = [0];
+        var totalDist = 0;
+        for (var i = 1; i < rawPath.length; i++) {
+            totalDist += haversineKm(rawPath[i - 1].lat, rawPath[i - 1].lng, rawPath[i].lat, rawPath[i].lng);
+            cum.push(totalDist);
+        }
+
+        var numSamples = totalDist < 0.2 ? 2 : Math.max(6, Math.min(targetSamples || 34, 48));
+        var samplePoints = [];
+        var segments = [];
+        var segIdx = 0;
+
+        function interpAt(targetD) {
+            while (segIdx < cum.length - 2 && cum[segIdx + 1] < targetD) segIdx++;
+            var d0 = cum[segIdx];
+            var d1 = cum[segIdx + 1];
+            var span = d1 - d0;
+            var frac = span > 1e-9 ? Math.max(0, Math.min(1, (targetD - d0) / span)) : 0;
+            return {
+                lat: rawPath[segIdx].lat + (rawPath[segIdx + 1].lat - rawPath[segIdx].lat) * frac,
+                lng: rawPath[segIdx].lng + (rawPath[segIdx + 1].lng - rawPath[segIdx].lng) * frac,
+                rawIndex: segIdx
+            };
+        }
+
+        for (var s = 0; s < numSamples; s++) {
+            var d = numSamples === 1 ? 0 : (totalDist * s) / (numSamples - 1);
+            var p = interpAt(d);
+            samplePoints.push({
+                latitude: Math.round(p.lat * 1e6) / 1e6,
+                longitude: Math.round(p.lng * 1e6) / 1e6,
+                distanceFromStartKm: Math.round(d * 100) / 100,
+                rawIndex: p.rawIndex
+            });
+        }
+
+        for (var k = 0; k < samplePoints.length - 1; k++) {
+            var stPt = samplePoints[k];
+            var edPt = samplePoints[k + 1];
+            var subPath = [{ lat: stPt.latitude, lng: stPt.longitude }];
+            for (var r = stPt.rawIndex + 1; r <= edPt.rawIndex; r++) {
+                if (r < rawPath.length) subPath.push({ lat: rawPath[r].lat, lng: rawPath[r].lng });
+            }
+            subPath.push({ lat: edPt.latitude, lng: edPt.longitude });
+            segments.push({ index: k, path: subPath });
+        }
+
+        return {
+            samples: samplePoints,
+            segments: segments,
+            totalDistanceKm: Math.round(totalDist * 100) / 100
+        };
+    }
+
     function createAqiCanvasOverlay() {
         function AqiCanvasOverlay() {
             this.canvas = null;
@@ -168,8 +384,7 @@
             canvas.style.opacity = "0.52";
             canvas.style.filter = "blur(6px)";
             this.canvas = canvas;
-            var panes = this.getPanes();
-            panes.overlayLayer.appendChild(canvas);
+            this.getPanes().overlayLayer.appendChild(canvas);
         };
 
         AqiCanvasOverlay.prototype.onRemove = function () {
@@ -181,18 +396,12 @@
 
         AqiCanvasOverlay.prototype.setVisible = function (visible) {
             this.visible = visible;
-            if (this.canvas) {
-                this.canvas.style.display = visible ? "block" : "none";
-            }
-            if (visible) {
-                this.draw();
-            }
+            if (this.canvas) this.canvas.style.display = visible ? "block" : "none";
+            if (visible) this.draw();
         };
 
         AqiCanvasOverlay.prototype.draw = function () {
-            if (!this.canvas || !this.visible || !state.stations || state.stations.length === 0) {
-                return;
-            }
+            if (!this.canvas || !this.visible || !state.stations.length) return;
             var projection = this.getProjection();
             var bounds = state.map.getBounds();
             if (!projection || !bounds) return;
@@ -207,7 +416,6 @@
             this.canvas.style.width = width + "px";
             this.canvas.style.height = height + "px";
 
-            // Render on a compact offscreen grid for fast 60fps pan/zoom
             var gridW = 130;
             var gridH = Math.max(60, Math.round(gridW * (height / width)));
             this.canvas.width = gridW;
@@ -225,12 +433,11 @@
             var lngSpan = east - west;
 
             var stations = state.stations;
-            var stationCount = stations.length;
+            var count = stations.length;
             var useWind = state.mode === "wind_idw";
+            var stMeta = new Array(count);
 
-            // Precompute station vectors for speed
-            var stMeta = new Array(stationCount);
-            for (var s = 0; s < stationCount; s++) {
+            for (var s = 0; s < count; s++) {
                 var st = stations[s];
                 var hasWind = useWind && st.windSpeed !== null && st.windDirection !== null && st.windSpeed > 0.1;
                 var transportRad = hasWind ? ((st.windDirection + 180) % 360) * Math.PI / 180 : 0;
@@ -245,7 +452,6 @@
                 };
             }
 
-            // Approximate km per degree near Taiwan (lat ~23.8)
             var kmPerLat = 111.0;
             var kmPerLng = 101.6;
             var maxReachKm = 36.0;
@@ -255,12 +461,11 @@
                 var lat = north - ((py + 0.5) / gridH) * latSpan;
                 for (var px = 0; px < gridW; px++) {
                     var lng = west + ((px + 0.5) / gridW) * lngSpan;
-
                     var minDist = 1e9;
                     var wSum = 0;
                     var valSum = 0;
 
-                    for (var i = 0; i < stationCount; i++) {
+                    for (var i = 0; i < count; i++) {
                         var m = stMeta[i];
                         var dy = (lat - m.lat) * kmPerLat;
                         var dx = (lng - m.lng) * kmPerLng;
@@ -281,8 +486,7 @@
 
                     if (minDist > maxReachKm || wSum <= 0) continue;
 
-                    var estAqi = valSum / wSum;
-                    var rgb = getAqiRgb(estAqi);
+                    var rgb = getAqiRgb(valSum / wSum);
                     var alpha = 215;
                     if (minDist > fadeStartKm) {
                         alpha = Math.round(215 * (1 - (minDist - fadeStartKm) / (maxReachKm - fadeStartKm)));
@@ -296,16 +500,12 @@
                     data[idx + 3] = alpha;
                 }
             }
-
             ctx.putImageData(img, 0, 0);
         };
 
         return new AqiCanvasOverlay();
     }
 
-    // =========================================================
-    // Map Initialization Callback (invoked by Google Maps JS)
-    // =========================================================
     window.initAqiGoogleMap = function () {
         var mapEl = document.getElementById("google-map");
         if (!mapEl) return;
@@ -317,42 +517,73 @@
             maxZoom: 18,
             styles: CLEAN_MAP_STYLE,
             mapTypeControl: true,
-            mapTypeControlOptions: {
-                position: google.maps.ControlPosition.RIGHT_BOTTOM
-            },
+            mapTypeControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
             streetViewControl: false,
             fullscreenControl: true,
-            fullscreenControlOptions: {
-                position: google.maps.ControlPosition.RIGHT_BOTTOM
-            },
+            fullscreenControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
             clickableIcons: false
         });
 
         state.geocoder = new google.maps.Geocoder();
+        state.directionsService = new google.maps.DirectionsService();
         state.infoWindow = new google.maps.InfoWindow();
 
         state.canvasOverlay = createAqiCanvasOverlay();
         state.canvasOverlay.setMap(state.map);
 
         state.map.addListener("idle", function () {
-            if (state.canvasOverlay && state.showHeatmap) {
-                state.canvasOverlay.draw();
-            }
+            if (state.canvasOverlay && state.showHeatmap) state.canvasOverlay.draw();
         });
 
-        // Core interaction: click anywhere on map to estimate air quality
         state.map.addListener("click", function (event) {
             var lat = event.latLng.lat();
             var lng = event.latLng.lng();
+
+            if (state.activeTab === "route" && state.pickingEndpoint) {
+                setPickedRouteEndpoint(state.pickingEndpoint, lat, lng);
+                return;
+            }
+            if (state.activeTab === "route") {
+                if (!state.originPoint) {
+                    setPickedRouteEndpoint("origin", lat, lng);
+                } else if (!state.destPoint) {
+                    setPickedRouteEndpoint("destination", lat, lng);
+                } else {
+                    requestEstimate(lat, lng, null);
+                }
+                return;
+            }
             requestEstimate(lat, lng, null);
         });
 
+        initProfileChart();
         bindUiEvents();
         loadStations(false);
     };
 
+    function initProfileChart() {
+        var canvas = document.getElementById("route-profile-canvas");
+        if (!canvas || !window.RouteProfileChart) return;
+        state.profileChart = new window.RouteProfileChart(canvas, {
+            onHoverSample: function (sample) {
+                showRouteHoverOnMap(sample);
+                updateChartReadout(sample);
+            },
+            onClickSample: function (sample) {
+                if (state.map && sample) {
+                    state.map.panTo({ lat: sample.latitude, lng: sample.longitude });
+                    showRouteHoverOnMap(sample);
+                    updateChartReadout(sample);
+                }
+            },
+            onLeave: function () { hideRouteHoverOnMap(); }
+        });
+        window.addEventListener("resize", function () {
+            if (state.profileChart) state.profileChart.render();
+        });
+    }
+
     function bindUiEvents() {
-        // Layer toggles
         var btnStations = document.getElementById("toggle-stations");
         var btnHeatmap = document.getElementById("toggle-heatmap");
         var btnWind = document.getElementById("toggle-wind");
@@ -368,9 +599,7 @@
         btnHeatmap.addEventListener("click", function () {
             state.showHeatmap = !state.showHeatmap;
             btnHeatmap.classList.toggle("active", state.showHeatmap);
-            if (state.canvasOverlay) {
-                state.canvasOverlay.setVisible(state.showHeatmap);
-            }
+            if (state.canvasOverlay) state.canvasOverlay.setVisible(state.showHeatmap);
         });
 
         btnWind.addEventListener("click", function () {
@@ -379,13 +608,12 @@
             updateMarkerVisibility();
         });
 
-        btnRefresh.addEventListener("click", function () {
-            loadStations(true);
-        });
-
+        btnRefresh.addEventListener("click", function () { loadStations(true); });
         btnLocate.addEventListener("click", locateCurrentUser);
 
-        // Algorithm switcher
+        document.getElementById("tab-single-mode").addEventListener("click", function () { switchSidebarTab("single"); });
+        document.getElementById("tab-route-mode").addEventListener("click", function () { switchSidebarTab("route"); });
+
         var modeWindBtn = document.getElementById("mode-wind-idw");
         var modeIdwBtn = document.getElementById("mode-idw");
         var kSelect = document.getElementById("k-neighbors-select");
@@ -394,16 +622,11 @@
             state.mode = newMode;
             modeWindBtn.classList.toggle("active", newMode === "wind_idw");
             modeIdwBtn.classList.toggle("active", newMode === "idw");
-            if (state.canvasOverlay && state.showHeatmap) {
-                state.canvasOverlay.draw();
-            }
+            if (state.canvasOverlay && state.showHeatmap) state.canvasOverlay.draw();
             if (state.lastSelectedPoint) {
-                requestEstimate(
-                    state.lastSelectedPoint.lat,
-                    state.lastSelectedPoint.lng,
-                    state.lastSelectedPoint.name
-                );
+                requestEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
             }
+            if (state.routeCandidates.length > 0) recalculateExistingRoutes();
         }
 
         modeWindBtn.addEventListener("click", function () { switchMode("wind_idw"); });
@@ -412,41 +635,523 @@
         kSelect.addEventListener("change", function () {
             state.k = parseInt(kSelect.value, 10) || 4;
             if (state.lastSelectedPoint) {
-                requestEstimate(
-                    state.lastSelectedPoint.lat,
-                    state.lastSelectedPoint.lng,
-                    state.lastSelectedPoint.name
-                );
+                requestEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
             }
+            if (state.routeCandidates.length > 0) recalculateExistingRoutes();
         });
 
-        // Search bar (free local station filter + on-submit Google Geocoder)
+        // Route Planner controls
+        var originInput = document.getElementById("route-origin-input");
+        var destInput = document.getElementById("route-dest-input");
+        originInput.addEventListener("input", function () { state.originPoint = null; });
+        destInput.addEventListener("input", function () { state.destPoint = null; });
+        originInput.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); calculateRouteFromInputs(); } });
+        destInput.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); calculateRouteFromInputs(); } });
+
+        document.getElementById("btn-pick-origin").addEventListener("click", function () { togglePickingEndpoint("origin"); });
+        document.getElementById("btn-pick-dest").addEventListener("click", function () { togglePickingEndpoint("destination"); });
+        document.getElementById("btn-swap-endpoints").addEventListener("click", function () {
+            var tmpV = originInput.value; originInput.value = destInput.value; destInput.value = tmpV;
+            var tmpP = state.originPoint; state.originPoint = state.destPoint; state.destPoint = tmpP;
+            if (originInput.value.trim() && destInput.value.trim()) calculateRouteFromInputs();
+        });
+
+        var travelChips = document.querySelectorAll(".travel-chip");
+        for (var i = 0; i < travelChips.length; i++) {
+            travelChips[i].addEventListener("click", function () {
+                state.travelMode = this.getAttribute("data-travel") || "DRIVING";
+                for (var j = 0; j < travelChips.length; j++) travelChips[j].classList.toggle("active", travelChips[j] === this);
+                if (originInput.value.trim() && destInput.value.trim()) calculateRouteFromInputs();
+            });
+        }
+
+        document.getElementById("btn-calc-route").addEventListener("click", calculateRouteFromInputs);
+        document.getElementById("btn-clear-route").addEventListener("click", clearRouteState);
+
+        var metricAqiBtn = document.getElementById("chart-metric-aqi");
+        var metricPm25Btn = document.getElementById("chart-metric-pm25");
+        metricAqiBtn.addEventListener("click", function () {
+            state.chartMetric = "aqi";
+            metricAqiBtn.classList.add("active");
+            metricPm25Btn.classList.remove("active");
+            if (state.profileChart) state.profileChart.setMetric("aqi");
+        });
+        metricPm25Btn.addEventListener("click", function () {
+            state.chartMetric = "pm25";
+            metricPm25Btn.classList.add("active");
+            metricAqiBtn.classList.remove("active");
+            if (state.profileChart) state.profileChart.setMetric("pm25");
+        });
+
+        // Search bar
         var searchInput = document.getElementById("location-search-input");
         var searchBtn = document.getElementById("location-search-btn");
         var suggBox = document.getElementById("search-suggestions");
 
-        searchInput.addEventListener("input", function () {
-            renderStationSuggestions(searchInput.value.trim());
-        });
-
+        searchInput.addEventListener("input", function () { renderStationSuggestions(searchInput.value.trim()); });
         searchInput.addEventListener("keydown", function (e) {
-            if (e.key === "Enter") {
-                e.preventDefault();
-                suggBox.classList.remove("open");
-                performLocationSearch(searchInput.value.trim());
-            }
+            if (e.key === "Enter") { e.preventDefault(); suggBox.classList.remove("open"); performLocationSearch(searchInput.value.trim()); }
         });
-
-        searchBtn.addEventListener("click", function () {
-            suggBox.classList.remove("open");
-            performLocationSearch(searchInput.value.trim());
-        });
-
+        searchBtn.addEventListener("click", function () { suggBox.classList.remove("open"); performLocationSearch(searchInput.value.trim()); });
         document.addEventListener("click", function (e) {
-            if (!e.target.closest(".search-box-wrap")) {
-                suggBox.classList.remove("open");
-            }
+            if (!e.target.closest(".search-box-wrap")) suggBox.classList.remove("open");
         });
+    }
+
+    function switchSidebarTab(tab) {
+        state.activeTab = tab === "route" ? "route" : "single";
+        setPickingEndpoint(null);
+
+        var tabSingle = document.getElementById("tab-single-mode");
+        var tabRoute = document.getElementById("tab-route-mode");
+        var routePanel = document.getElementById("route-panel");
+        var singlePanel = document.getElementById("single-estimate-panel");
+        var refCard = document.getElementById("ref-stations-card");
+
+        tabSingle.classList.toggle("active", state.activeTab === "single");
+        tabRoute.classList.toggle("active", state.activeTab === "route");
+        routePanel.style.display = state.activeTab === "route" ? "block" : "none";
+        singlePanel.style.display = state.activeTab === "single" ? "block" : "none";
+        if (state.activeTab === "route") {
+            refCard.style.display = "none";
+            if (state.profileChart && state.routeCandidates.length > 0) {
+                setTimeout(function () { state.profileChart.render(); }, 30);
+            }
+        } else if (state.lastSelectedPoint) {
+            refCard.style.display = "block";
+        }
+    }
+
+    function togglePickingEndpoint(which) {
+        setPickingEndpoint(state.pickingEndpoint === which ? null : which);
+    }
+
+    function setPickingEndpoint(which) {
+        state.pickingEndpoint = which;
+        document.getElementById("btn-pick-origin").classList.toggle("picking", which === "origin");
+        document.getElementById("btn-pick-dest").classList.toggle("picking", which === "destination");
+        if (state.map) state.map.setOptions({ draggableCursor: which ? "crosshair" : null });
+        if (which === "origin") showRouteNotice("請直接點擊地圖上任意位置作為「起點 A」。");
+        else if (which === "destination") showRouteNotice("請直接點擊地圖上任意位置作為「終點 B」。");
+    }
+
+    function setPickedRouteEndpoint(which, lat, lng) {
+        var label = lat.toFixed(4) + ", " + lng.toFixed(4);
+        var pt = { lat: lat, lng: lng, name: label };
+        if (which === "origin") {
+            state.originPoint = pt;
+            document.getElementById("route-origin-input").value = label;
+            if (state.routeOriginMarker) state.routeOriginMarker.setMap(null);
+            state.routeOriginMarker = new google.maps.Marker({
+                position: { lat: lat, lng: lng }, map: state.map, icon: buildEndpointIcon("A", "#16a34a"), zIndex: 60
+            });
+        } else {
+            state.destPoint = pt;
+            document.getElementById("route-dest-input").value = label;
+            if (state.routeDestMarker) state.routeDestMarker.setMap(null);
+            state.routeDestMarker = new google.maps.Marker({
+                position: { lat: lat, lng: lng }, map: state.map, icon: buildEndpointIcon("B", "#dc2626"), zIndex: 60
+            });
+        }
+        setPickingEndpoint(null);
+        showRouteNotice("");
+        if (state.originPoint && state.destPoint) calculateRouteFromInputs();
+    }
+
+    function resolveEndpointAsync(text, cachedPoint) {
+        return new Promise(function (resolve, reject) {
+            if (cachedPoint && cachedPoint.lat !== undefined && cachedPoint.lng !== undefined) {
+                resolve(cachedPoint);
+                return;
+            }
+            var trimmed = (text || "").trim();
+            if (!trimmed) { reject(new Error("請輸入起點 A 與終點 B。")); return; }
+
+            var localHit = lookupLocalTaiwanPlace(trimmed);
+            if (localHit) { resolve(localHit); return; }
+
+            var query = (trimmed.indexOf("台灣") !== -1 || trimmed.indexOf("臺灣") !== -1) ? trimmed : "台灣 " + trimmed;
+            state.geocoder.geocode({ address: query, region: "TW" }, function (results, status) {
+                if (status === "OK" && results && results[0]) {
+                    var loc = results[0].geometry.location;
+                    resolve({ lat: loc.lat(), lng: loc.lng(), name: trimmed });
+                } else {
+                    reject(new Error("找不到「" + trimmed + "」，請改輸入台灣縣市／測站／熱門地標或使用「點地圖」。"));
+                }
+            });
+        });
+    }
+
+    function postEstimateRouteAsync(payload) {
+        return fetch(window.AQI_CONFIG.estimateRouteUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+            body: JSON.stringify(payload)
+        }).then(function (res) { return res.json(); });
+    }
+
+    function fetchOsrmRoadRoutes(originPt, destPt, travelMode) {
+        var profile = travelMode === "BICYCLING" ? "bike" : (travelMode === "WALKING" ? "foot" : "driving");
+        var url =
+            "https://router.project-osrm.org/route/v1/" + profile + "/" +
+            originPt.lng.toFixed(6) + "," + originPt.lat.toFixed(6) + ";" +
+            destPt.lng.toFixed(6) + "," + destPt.lat.toFixed(6) +
+            "?overview=full&geometries=geojson&alternatives=true";
+
+        return fetch(url)
+            .then(function (res) {
+                if (!res.ok) throw new Error("OSRM HTTP " + res.status);
+                return res.json();
+            })
+            .then(function (data) {
+                if (!data || data.code !== "Ok" || !data.routes || data.routes.length === 0) {
+                    throw new Error("NoRoadRoute");
+                }
+                return data.routes.map(function (rt, idx) {
+                    var coords = (rt.geometry && rt.geometry.coordinates) || [];
+                    var rawPath = [];
+                    for (var i = 0; i < coords.length; i++) rawPath.push({ lat: coords[i][1], lng: coords[i][0] });
+                    var totalKm = Math.round((rt.distance / 1000.0) * 100) / 100;
+                    var durationText = formatDurationMinutes(rt.duration || 0);
+                    var legSummary = (rt.legs && rt.legs[0] && rt.legs[0].summary) ? rt.legs[0].summary : "";
+                    var summary = legSummary ? ("路線 " + (idx + 1) + "（" + legSummary + "）") : ("建議道路路線 " + (idx + 1));
+                    return { rawPath: rawPath, totalKm: totalKm, durationText: durationText, summary: summary };
+                });
+            });
+    }
+
+    function calculateRouteFromInputs() {
+        if (!state.stations.length) {
+            showRouteNotice("測站資料尚未載入完成，請稍候再試。");
+            return;
+        }
+        var originText = document.getElementById("route-origin-input").value.trim();
+        var destText = document.getElementById("route-dest-input").value.trim();
+        var statusBadge = document.getElementById("route-status-badge");
+        statusBadge.textContent = "規劃推估中...";
+        showRouteNotice("");
+        hideMapAlert();
+
+        Promise.all([
+            resolveEndpointAsync(originText, state.originPoint),
+            resolveEndpointAsync(destText, state.destPoint)
+        ]).then(function (pair) {
+            state.originPoint = pair[0];
+            state.destPoint = pair[1];
+
+            if (state.travelMode === "STRAIGHT") {
+                runStraightCorridorRoute(state.originPoint, state.destPoint, null);
+                return;
+            }
+
+            fetchOsrmRoadRoutes(state.originPoint, state.destPoint, state.travelMode)
+                .then(function (osrmRoutes) {
+                    evaluateOsrmRoutes(osrmRoutes, state.originPoint, state.destPoint);
+                })
+                .catch(function () {
+                    runStraightCorridorRoute(
+                        state.originPoint,
+                        state.destPoint,
+                        "查無連續道路路徑（例如跨海離島），已自動切換為「兩地直線空品剖面」推估。"
+                    );
+                });
+        }).catch(function (err) {
+            statusBadge.textContent = "";
+            showRouteNotice(err.message);
+        });
+    }
+
+    function evaluateOsrmRoutes(osrmRoutes, originPt, destPt) {
+        var prepared = [];
+        var promises = [];
+
+        for (var i = 0; i < osrmRoutes.length; i++) {
+            var rt = osrmRoutes[i];
+            if (!rt.rawPath || rt.rawPath.length < 2) continue;
+            var sampled = samplePathWithSegments(rt.rawPath, 36);
+
+            prepared.push({
+                rawPath: rt.rawPath,
+                summary: rt.summary,
+                durationText: rt.durationText,
+                totalDistanceKm: rt.totalKm || sampled.totalDistanceKm,
+                isRoadRoute: true,
+                segments: sampled.segments,
+                samplesInput: sampled.samples
+            });
+
+            promises.push(postEstimateRouteAsync({
+                originName: originPt.name,
+                destinationName: destPt.name,
+                mode: state.mode,
+                k: state.k,
+                totalDistanceKm: rt.totalKm || sampled.totalDistanceKm,
+                durationText: rt.durationText,
+                isRoadRoute: true,
+                points: sampled.samples
+            }));
+        }
+
+        if (!promises.length) {
+            runStraightCorridorRoute(originPt, destPt, "無法解析道路折點，已改用直線剖面推估。");
+            return;
+        }
+
+        Promise.all(promises).then(function (results) {
+            var candidates = [];
+            for (var i = 0; i < prepared.length; i++) {
+                if (results[i] && !results[i].error) {
+                    prepared[i].result = results[i];
+                    candidates.push(prepared[i]);
+                }
+            }
+            if (!candidates.length) { showRouteNotice("路線空品推估失敗，請稍後再試。"); return; }
+            applyRouteCandidates(candidates, "");
+        }).catch(function (err) {
+            document.getElementById("route-status-badge").textContent = "計算失敗";
+            showRouteNotice("無法呼叫後端路線推估服務：" + err.message);
+        });
+    }
+
+    function runStraightCorridorRoute(originPt, destPt, noticeMsg) {
+        var rawPath = buildCorridorPath(originPt, destPt, 28);
+        var sampled = samplePathWithSegments(rawPath, 28);
+
+        postEstimateRouteAsync({
+            originName: originPt.name,
+            destinationName: destPt.name,
+            mode: state.mode,
+            k: state.k,
+            totalDistanceKm: sampled.totalDistanceKm,
+            durationText: "直線剖面",
+            isRoadRoute: false,
+            points: sampled.samples
+        }).then(function (res) {
+            if (res.error) { showRouteNotice(res.error); return; }
+            applyRouteCandidates([{
+                rawPath: rawPath,
+                summary: "兩地直線剖面",
+                durationText: "直線距離",
+                totalDistanceKm: res.totalDistanceKm,
+                isRoadRoute: false,
+                segments: sampled.segments,
+                samplesInput: sampled.samples,
+                result: res
+            }], noticeMsg || "");
+        }).catch(function (err) {
+            document.getElementById("route-status-badge").textContent = "計算失敗";
+            showRouteNotice("無法呼叫後端路線推估服務：" + err.message);
+        });
+    }
+
+    function recalculateExistingRoutes() {
+        if (!state.routeCandidates.length) return;
+        var promises = state.routeCandidates.map(function (c) {
+            return postEstimateRouteAsync({
+                originName: c.result.originName,
+                destinationName: c.result.destinationName,
+                mode: state.mode,
+                k: state.k,
+                totalDistanceKm: c.totalDistanceKm,
+                durationText: c.durationText,
+                isRoadRoute: c.isRoadRoute,
+                points: c.samplesInput
+            });
+        });
+        Promise.all(promises).then(function (results) {
+            for (var i = 0; i < state.routeCandidates.length; i++) {
+                if (results[i] && !results[i].error) state.routeCandidates[i].result = results[i];
+            }
+            renderRouteAlternatives();
+            selectActiveRoute(state.activeRouteIndex, false);
+        });
+    }
+
+    function applyRouteCandidates(candidates, noticeMsg) {
+        state.routeCandidates = candidates;
+        var bestIdx = 0;
+        for (var i = 1; i < candidates.length; i++) {
+            if (candidates[i].result.averageAqi < candidates[bestIdx].result.averageAqi) bestIdx = i;
+        }
+        state.activeRouteIndex = bestIdx;
+        document.getElementById("route-status-badge").textContent =
+            candidates[0].isRoadRoute ? ("找到 " + candidates.length + " 條路線") : "直線剖面推估";
+        showRouteNotice(noticeMsg);
+        document.getElementById("route-results-wrap").style.display = "block";
+        renderRouteAlternatives();
+        selectActiveRoute(bestIdx, true);
+    }
+
+    function renderRouteAlternatives() {
+        var listEl = document.getElementById("route-alt-list");
+        var bestAvg = Infinity;
+        for (var i = 0; i < state.routeCandidates.length; i++) {
+            if (state.routeCandidates[i].result.averageAqi < bestAvg) bestAvg = state.routeCandidates[i].result.averageAqi;
+        }
+        var html = "";
+        for (var j = 0; j < state.routeCandidates.length; j++) {
+            var c = state.routeCandidates[j];
+            var r = c.result;
+            var isCleanest = state.routeCandidates.length > 1 && r.averageAqi <= bestAvg + 0.05;
+            html +=
+                '<div class="route-alt-card' + (j === state.activeRouteIndex ? ' active' : '') + '" data-route-idx="' + j + '">' +
+                '<div class="route-alt-top">' +
+                '<span class="route-alt-title">' + escapeHtml(c.summary) + '</span>' +
+                (isCleanest ? '<span class="cleanest-badge">🌿 空氣較佳</span>' : '<span class="small text-muted">' + escapeHtml(r.overallStatus) + '</span>') +
+                '</div>' +
+                '<div class="route-alt-meta">' +
+                '<span>' + r.totalDistanceKm.toFixed(1) + ' km' + (c.durationText ? (' · ' + escapeHtml(c.durationText)) : '') + '</span>' +
+                '<span>平均 <strong style="color:' + r.overallColor + ';">AQI ' + r.averageAqi + '</strong> / 最高 ' + Math.round(r.maxAqi) + '</span>' +
+                '</div></div>';
+        }
+        listEl.innerHTML = html;
+        var cards = listEl.querySelectorAll(".route-alt-card");
+        for (var k = 0; k < cards.length; k++) {
+            cards[k].addEventListener("click", function () {
+                selectActiveRoute(parseInt(this.getAttribute("data-route-idx"), 10), false);
+            });
+        }
+    }
+
+    function selectActiveRoute(idx, shouldFitBounds) {
+        if (idx < 0 || idx >= state.routeCandidates.length) return;
+        state.activeRouteIndex = idx;
+        var cards = document.querySelectorAll(".route-alt-card");
+        for (var i = 0; i < cards.length; i++) cards[i].classList.toggle("active", i === idx);
+
+        var r = state.routeCandidates[idx].result;
+        var avgEl = document.getElementById("route-avg-aqi");
+        avgEl.textContent = r.averageAqi;
+        avgEl.style.color = r.overallColor;
+        var maxEl = document.getElementById("route-max-aqi");
+        maxEl.textContent = Math.round(r.maxAqi);
+        maxEl.style.color = getAqiColor(r.maxAqi);
+        document.getElementById("route-max-lbl").textContent = "最高 AQI (" + r.maxAqiDistanceKm.toFixed(1) + "km)";
+        document.getElementById("route-avg-pm25").textContent = r.averagePm25 !== null ? (r.averagePm25 + " μg") : "--";
+        document.getElementById("route-advice-box").textContent = r.exposureAdvice;
+
+        drawRoutesOnMap(shouldFitBounds);
+        if (state.profileChart) state.profileChart.setData(r.samples, state.chartMetric);
+        document.getElementById("chart-hover-readout").innerHTML = '<span>👆 移動滑鼠或點擊折線圖，可即時對應地圖上的里程位置</span>';
+    }
+
+    function clearRouteGraphics() {
+        for (var i = 0; i < state.routePolylines.length; i++) state.routePolylines[i].setMap(null);
+        state.routePolylines = [];
+        if (state.routeOriginMarker) { state.routeOriginMarker.setMap(null); state.routeOriginMarker = null; }
+        if (state.routeDestMarker) { state.routeDestMarker.setMap(null); state.routeDestMarker = null; }
+        hideRouteHoverOnMap();
+    }
+
+    function clearRouteState() {
+        clearRouteGraphics();
+        state.originPoint = null;
+        state.destPoint = null;
+        state.routeCandidates = [];
+        state.activeRouteIndex = 0;
+        setPickingEndpoint(null);
+        document.getElementById("route-origin-input").value = "";
+        document.getElementById("route-dest-input").value = "";
+        document.getElementById("route-status-badge").textContent = "";
+        document.getElementById("route-results-wrap").style.display = "none";
+        showRouteNotice("");
+    }
+
+    function drawRoutesOnMap(shouldFitBounds) {
+        clearRouteGraphics();
+        clearEstimationGraphics();
+        if (!state.routeCandidates.length) return;
+
+        var active = state.routeCandidates[state.activeRouteIndex];
+        var samples = active.result.samples;
+
+        for (var a = 0; a < state.routeCandidates.length; a++) {
+            if (a === state.activeRouteIndex) continue;
+            (function (altIdx, cand) {
+                var altLine = new google.maps.Polyline({
+                    path: cand.rawPath, strokeColor: "#64748b", strokeOpacity: 0.45, strokeWeight: 5, map: state.map, zIndex: 20
+                });
+                altLine.addListener("click", function () { selectActiveRoute(altIdx, false); });
+                state.routePolylines.push(altLine);
+            })(a, state.routeCandidates[a]);
+        }
+
+        state.routePolylines.push(new google.maps.Polyline({
+            path: active.rawPath, strokeColor: "#ffffff", strokeOpacity: 0.92, strokeWeight: 9, map: state.map, zIndex: 28
+        }));
+
+        for (var s = 0; s < active.segments.length; s++) {
+            (function (segIdx) {
+                var seg = active.segments[segIdx];
+                var s1 = samples[segIdx];
+                var s2 = samples[segIdx + 1] || s1;
+                var segLine = new google.maps.Polyline({
+                    path: seg.path,
+                    strokeColor: getAqiColor((s1.aqi + s2.aqi) * 0.5),
+                    strokeOpacity: 0.96,
+                    strokeWeight: 5.5,
+                    map: state.map,
+                    zIndex: 32
+                });
+                segLine.addListener("click", function (ev) {
+                    if (state.profileChart) state.profileChart.setActiveIndex(segIdx);
+                    showRouteHoverOnMap(s1);
+                    updateChartReadout(s1);
+                    var infoHtml =
+                        '<div style="font-family:Segoe UI,Microsoft JhengHei,sans-serif;font-size:12.5px;min-width:170px;">' +
+                        '<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">沿途里程約 ' + s1.distanceKm.toFixed(1) + ' km</div>' +
+                        '<div><span style="background:' + s1.color + ';color:#fff;font-weight:700;padding:1px 8px;border-radius:999px;">AQI ' + Math.round(s1.aqi) + '</span> ' + escapeHtml(s1.status) + '</div>' +
+                        '<div style="color:#475569;margin-top:4px;">PM2.5：' + (s1.pm25 !== null ? s1.pm25 + ' μg/m³' : '--') + '<br/>鄰近測站：' + escapeHtml(s1.nearestStationName) + ' (' + s1.nearestDistanceKm + 'km)</div>' +
+                        '</div>';
+                    state.infoWindow.setContent(infoHtml);
+                    state.infoWindow.setPosition(ev.latLng);
+                    state.infoWindow.open(state.map);
+                });
+                state.routePolylines.push(segLine);
+            })(s);
+        }
+
+        var firstPt = samples[0];
+        var lastPt = samples[samples.length - 1];
+        state.routeOriginMarker = new google.maps.Marker({
+            position: { lat: firstPt.latitude, lng: firstPt.longitude }, map: state.map, icon: buildEndpointIcon("A", "#16a34a"), zIndex: 60
+        });
+        state.routeDestMarker = new google.maps.Marker({
+            position: { lat: lastPt.latitude, lng: lastPt.longitude }, map: state.map, icon: buildEndpointIcon("B", "#dc2626"), zIndex: 60
+        });
+
+        if (shouldFitBounds) {
+            var bounds = new google.maps.LatLngBounds();
+            for (var b = 0; b < active.rawPath.length; b++) bounds.extend(active.rawPath[b]);
+            state.map.fitBounds(bounds, { top: 75, right: 40, bottom: 75, left: 40 });
+        }
+    }
+
+    function showRouteHoverOnMap(sample) {
+        if (!sample || !state.map) return;
+        var pos = { lat: sample.latitude, lng: sample.longitude };
+        if (!state.routeHoverMarker) {
+            state.routeHoverMarker = new google.maps.Marker({
+                position: pos, map: state.map, icon: buildHoverDotIcon(sample.color), clickable: false, zIndex: 70
+            });
+        } else {
+            state.routeHoverMarker.setPosition(pos);
+            state.routeHoverMarker.setIcon(buildHoverDotIcon(sample.color));
+            state.routeHoverMarker.setMap(state.map);
+        }
+    }
+
+    function hideRouteHoverOnMap() {
+        if (state.routeHoverMarker) state.routeHoverMarker.setMap(null);
+    }
+
+    function updateChartReadout(sample) {
+        var el = document.getElementById("chart-hover-readout");
+        if (!el || !sample) return;
+        var pmText = sample.pm25 !== null && sample.pm25 !== undefined ? (sample.pm25 + " μg/m³") : "--";
+        el.innerHTML =
+            '<span><strong>' + sample.distanceKm.toFixed(1) + ' km</strong>｜鄰近 ' + escapeHtml(sample.nearestStationName || "--") + '</span>' +
+            '<span><strong style="color:' + sample.color + ';">AQI ' + Math.round(sample.aqi) + '</strong> (' + escapeHtml(sample.status) + ') · PM2.5 ' + pmText + '</span>';
     }
 
     function renderStationSuggestions(keyword) {
@@ -456,11 +1161,9 @@
             suggBox.innerHTML = "";
             return;
         }
-
         var normalized = keyword.replace(/台/g, "臺").toLowerCase();
         var matches = state.stations.filter(function (st) {
-            var full = (st.county + st.siteName).replace(/台/g, "臺").toLowerCase();
-            return full.indexOf(normalized) !== -1;
+            return (st.county + st.siteName).replace(/台/g, "臺").toLowerCase().indexOf(normalized) !== -1;
         }).slice(0, 7);
 
         var html = "";
@@ -472,12 +1175,7 @@
                 '<span class="suggestion-badge" style="background:' + escapeHtml(s.color) + ';">AQI ' + Math.round(s.aqi) + '</span>' +
                 '</div>';
         }
-
-        html +=
-            '<div class="suggestion-item" data-geocode="1" data-query="' + escapeHtml(keyword) + '">' +
-            '<span>🔍 使用 Google 地圖搜尋「<strong>' + escapeHtml(keyword) + '</strong>」並推估空品</span>' +
-            '</div>';
-
+        html += '<div class="suggestion-item" data-geocode="1" data-query="' + escapeHtml(keyword) + '"><span>🔍 使用 Google 地圖搜尋「<strong>' + escapeHtml(keyword) + '</strong>」並推估空品</span></div>';
         suggBox.innerHTML = html;
         suggBox.classList.add("open");
 
@@ -488,12 +1186,12 @@
                 if (this.getAttribute("data-geocode") === "1") {
                     geocodeAndEstimate(this.getAttribute("data-query"));
                 } else {
+                    switchSidebarTab("single");
                     var lat = parseFloat(this.getAttribute("data-lat"));
                     var lng = parseFloat(this.getAttribute("data-lng"));
-                    var name = this.getAttribute("data-name");
                     state.map.panTo({ lat: lat, lng: lng });
                     state.map.setZoom(12);
-                    requestEstimate(lat, lng, name);
+                    requestEstimate(lat, lng, this.getAttribute("data-name"));
                 }
             });
         }
@@ -501,51 +1199,37 @@
 
     function performLocationSearch(keyword) {
         if (!keyword) return;
-
-        // First check exact match on free MOENV station list
-        var normalized = keyword.replace(/台/g, "臺").toLowerCase();
-        var exactStation = state.stations.find(function (st) {
-            return st.siteName.replace(/台/g, "臺").toLowerCase() === normalized;
-        });
-
-        if (exactStation) {
-            state.map.panTo({ lat: exactStation.latitude, lng: exactStation.longitude });
+        switchSidebarTab("single");
+        var localHit = lookupLocalTaiwanPlace(keyword);
+        if (localHit) {
+            state.map.panTo({ lat: localHit.lat, lng: localHit.lng });
             state.map.setZoom(12);
-            requestEstimate(exactStation.latitude, exactStation.longitude, exactStation.county + " " + exactStation.siteName + "測站");
+            requestEstimate(localHit.lat, localHit.lng, localHit.name);
             return;
         }
-
-        // Otherwise geocode the address/landmark with Taiwan bias
         geocodeAndEstimate(keyword);
     }
 
     function geocodeAndEstimate(query) {
         if (!state.geocoder) return;
         hideMapAlert();
-
-        var searchQuery = query.indexOf("台灣") !== -1 || query.indexOf("臺灣") !== -1
-            ? query
-            : "台灣 " + query;
-
+        var searchQuery = (query.indexOf("台灣") !== -1 || query.indexOf("臺灣") !== -1) ? query : "台灣 " + query;
         state.geocoder.geocode({ address: searchQuery, region: "TW" }, function (results, status) {
             if (status === "OK" && results && results[0]) {
                 var loc = results[0].geometry.location;
-                var lat = loc.lat();
-                var lng = loc.lng();
-                state.map.panTo({ lat: lat, lng: lng });
+                switchSidebarTab("single");
+                state.map.panTo({ lat: loc.lat(), lng: loc.lng() });
                 state.map.setZoom(13);
-                requestEstimate(lat, lng, query);
-            } else if (status === "REQUEST_DENIED") {
-                showMapAlert("Geocoding API 未啟用或金鑰受限（請在 Google Cloud Console 啟用 Geocoding API），但你仍可直接點擊地圖任意位置或點選測站清單進行推估！");
+                requestEstimate(loc.lat(), loc.lng(), query);
             } else {
-                showMapAlert("找不到「" + query + "」的地理座標，請嘗試輸入更完整的台灣地標或直接點擊地圖位置。");
+                showMapAlert("找不到「" + query + "」的地理座標，請改輸入完整地標或直接點擊地圖位置。");
             }
         });
     }
 
     function locateCurrentUser() {
         if (!navigator.geolocation) {
-            showMapAlert("你的瀏覽器不支援 GPS 定位功能，請直接點擊地圖任意位置。");
+            showMapAlert("瀏覽器不支援 GPS 定位功能，請直接點擊地圖任意位置。");
             return;
         }
         hideMapAlert();
@@ -555,18 +1239,20 @@
                 var lng = pos.coords.longitude;
                 state.map.panTo({ lat: lat, lng: lng });
                 state.map.setZoom(13);
-                requestEstimate(lat, lng, "我目前的位置");
+                if (state.activeTab === "route" && !state.originPoint) {
+                    setPickedRouteEndpoint("origin", lat, lng);
+                    document.getElementById("route-origin-input").value = "我目前的位置";
+                    state.originPoint.name = "我目前的位置";
+                } else {
+                    switchSidebarTab("single");
+                    requestEstimate(lat, lng, "我目前的位置");
+                }
             },
-            function () {
-                showMapAlert("無法取得目前位置（可能未授予瀏覽器定位權限），你可以直接點擊地圖任意處進行推估。");
-            },
+            function () { showMapAlert("無法取得目前位置，你可以直接點擊地圖任意處進行推估。"); },
             { enableHighAccuracy: true, timeout: 8000 }
         );
     }
 
-    // =========================================================
-    // Fetch All Live Taiwan Stations from Backend
-    // =========================================================
     function loadStations(forceRefresh) {
         var badge = document.getElementById("data-status-badge");
         badge.textContent = forceRefresh ? "即時刷新中..." : "載入測站中...";
@@ -576,32 +1262,19 @@
         fetch(url)
             .then(function (res) { return res.json(); })
             .then(function (data) {
-                if (data.errorMessage) {
-                    showMapAlert(data.errorMessage);
-                }
-                if (!data.stations || data.stations.length === 0) {
-                    badge.textContent = "載入失敗";
-                    return;
-                }
+                if (data.errorMessage) showMapAlert(data.errorMessage);
+                if (!data.stations || data.stations.length === 0) { badge.textContent = "載入失敗"; return; }
 
                 state.stations = data.stations;
                 badge.textContent = "即時連線正常";
                 renderOverview(data);
                 renderLoocv(data.validation);
                 renderStationMarkers();
-
-                if (state.canvasOverlay && state.showHeatmap) {
-                    state.canvasOverlay.draw();
-                }
-
-                // Re-estimate last selected point after force refresh
+                if (state.canvasOverlay && state.showHeatmap) state.canvasOverlay.draw();
                 if (state.lastSelectedPoint) {
-                    requestEstimate(
-                        state.lastSelectedPoint.lat,
-                        state.lastSelectedPoint.lng,
-                        state.lastSelectedPoint.name
-                    );
+                    requestEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
                 }
+                if (state.routeCandidates.length > 0) recalculateExistingRoutes();
             })
             .catch(function (err) {
                 badge.textContent = "連線錯誤";
@@ -615,58 +1288,43 @@
         var maxSt = data.stations[0];
         for (var i = 0; i < count; i++) {
             sum += data.stations[i].aqi;
-            if (data.stations[i].aqi > maxSt.aqi) {
-                maxSt = data.stations[i];
-            }
+            if (data.stations[i].aqi > maxSt.aqi) maxSt = data.stations[i];
         }
         var avg = Math.round((sum / count) * 10) / 10;
-
         document.getElementById("stat-count").textContent = count;
         var avgEl = document.getElementById("stat-avg");
         avgEl.textContent = avg;
         avgEl.style.color = getAqiColor(avg);
-
         var maxEl = document.getElementById("stat-max");
         maxEl.textContent = Math.round(maxSt.aqi) + " (" + maxSt.siteName + ")";
         maxEl.style.color = getAqiColor(maxSt.aqi);
         maxEl.style.fontSize = "14px";
-
         document.getElementById("stat-publish-time").textContent = data.publishTime || "--";
         document.getElementById("stat-cache-label").textContent = data.fromCache ? "快取加速中" : "最新即時抓取";
     }
 
     function renderLoocv(v) {
         if (!v || !v.evaluatedStations) return;
-
         document.getElementById("loocv-wind-mae").textContent = v.windIdwMae.toFixed(2) + " AQI";
         document.getElementById("loocv-wind-rmse").textContent = v.windIdwRmse.toFixed(2);
         document.getElementById("loocv-idw-mae").textContent = v.idwMae.toFixed(2) + " AQI";
         document.getElementById("loocv-idw-rmse").textContent = v.idwRmse.toFixed(2);
-
-        var windBox = document.getElementById("loocv-wind-box");
-        var idwBox = document.getElementById("loocv-idw-box");
-        windBox.classList.toggle("winner", v.betterMethod === "wind_idw");
-        idwBox.classList.toggle("winner", v.betterMethod === "idw");
-
+        document.getElementById("loocv-wind-box").classList.toggle("winner", v.betterMethod === "wind_idw");
+        document.getElementById("loocv-idw-box").classList.toggle("winner", v.betterMethod === "idw");
         var betterText = v.betterMethod === "wind_idw" ? "風場加權 IDW" : "標準 IDW";
         document.getElementById("loocv-summary").textContent =
             "本次針對全台 " + v.evaluatedStations + " 個測站即時執行留一法交叉驗證，目前「" + betterText + "」整體平均誤差（MAE）較低。";
     }
 
     function clearStationMarkers() {
-        for (var i = 0; i < state.stationMarkers.length; i++) {
-            state.stationMarkers[i].setMap(null);
-        }
-        for (var j = 0; j < state.windMarkers.length; j++) {
-            state.windMarkers[j].setMap(null);
-        }
+        for (var i = 0; i < state.stationMarkers.length; i++) state.stationMarkers[i].setMap(null);
+        for (var j = 0; j < state.windMarkers.length; j++) state.windMarkers[j].setMap(null);
         state.stationMarkers = [];
         state.windMarkers = [];
     }
 
     function renderStationMarkers() {
         clearStationMarkers();
-
         for (var i = 0; i < state.stations.length; i++) {
             (function (st) {
                 var marker = new google.maps.Marker({
@@ -676,79 +1334,63 @@
                     icon: buildStationMarkerIcon(st.aqi, st.color),
                     zIndex: 10
                 });
-
                 marker.addListener("click", function () {
-                    var windInfo = st.windSpeed !== null
-                        ? (escapeHtml(st.windDirectionText) + " " + st.windSpeed + " m/s")
-                        : "無風場資料";
-
+                    if (state.activeTab === "route" && state.pickingEndpoint) {
+                        var which = state.pickingEndpoint;
+                        setPickedRouteEndpoint(which, st.latitude, st.longitude);
+                        var stLabel = st.county + " " + st.siteName;
+                        if (which === "origin") {
+                            document.getElementById("route-origin-input").value = stLabel;
+                            state.originPoint.name = stLabel;
+                        } else {
+                            document.getElementById("route-dest-input").value = stLabel;
+                            state.destPoint.name = stLabel;
+                        }
+                        return;
+                    }
+                    var windInfo = st.windSpeed !== null ? (escapeHtml(st.windDirectionText) + " " + st.windSpeed + " m/s") : "無風場資料";
                     var html =
                         '<div style="min-width:190px;font-family:Segoe UI,Microsoft JhengHei,sans-serif;">' +
                         '<div style="font-size:15px;font-weight:700;color:#0f172a;margin-bottom:4px;">' + escapeHtml(st.county + " · " + st.siteName + "測站") + '</div>' +
                         '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">' +
                         '<span style="background:' + escapeHtml(st.color) + ';color:#fff;font-weight:700;padding:2px 9px;border-radius:999px;">AQI ' + st.aqi + '</span>' +
-                        '<span style="font-weight:600;color:#334155;">' + escapeHtml(st.status) + '</span>' +
-                        '</div>' +
-                        '<div style="font-size:12px;color:#475569;line-height:1.6;">' +
-                        'PM2.5：<strong>' + (st.pm25 !== null ? st.pm25 + " μg/m³" : "--") + '</strong><br/>' +
-                        'PM10：<strong>' + (st.pm10 !== null ? st.pm10 + " μg/m³" : "--") + '</strong><br/>' +
-                        '風況：' + windInfo + '<br/>' +
-                        '更新：' + escapeHtml(st.publishTime) +
-                        '</div>' +
-                        '</div>';
-
+                        '<span style="font-weight:600;color:#334155;">' + escapeHtml(st.status) + '</span></div>' +
+                        '<div style="font-size:12px;color:#475569;line-height:1.6;">PM2.5：<strong>' + (st.pm25 !== null ? st.pm25 + " μg/m³" : "--") + '</strong><br/>PM10：<strong>' + (st.pm10 !== null ? st.pm10 + " μg/m³" : "--") + '</strong><br/>風況：' + windInfo + '<br/>更新：' + escapeHtml(st.publishTime) + '</div></div>';
                     state.infoWindow.setContent(html);
                     state.infoWindow.open(state.map, marker);
-
-                    requestEstimate(st.latitude, st.longitude, st.county + " " + st.siteName + "測站");
+                    if (state.activeTab === "single") {
+                        requestEstimate(st.latitude, st.longitude, st.county + " " + st.siteName + "測站");
+                    }
                 });
-
                 state.stationMarkers.push(marker);
-
                 if (st.windSpeed !== null && st.windDirection !== null && st.windSpeed > 0.1) {
-                    var windMarker = new google.maps.Marker({
+                    state.windMarkers.push(new google.maps.Marker({
                         position: { lat: st.latitude, lng: st.longitude },
                         map: state.showWind ? state.map : null,
-                        icon: buildWindMarkerIcon(st.windDirection, st.windSpeed),
+                        icon: buildWindMarkerIcon(st.windDirection),
                         clickable: false,
                         zIndex: 15
-                    });
-                    state.windMarkers.push(windMarker);
+                    }));
                 }
             })(state.stations[i]);
         }
     }
 
     function updateMarkerVisibility() {
-        for (var i = 0; i < state.stationMarkers.length; i++) {
-            state.stationMarkers[i].setMap(state.showStations ? state.map : null);
-        }
-        for (var j = 0; j < state.windMarkers.length; j++) {
-            state.windMarkers[j].setMap(state.showWind ? state.map : null);
-        }
+        for (var i = 0; i < state.stationMarkers.length; i++) state.stationMarkers[i].setMap(state.showStations ? state.map : null);
+        for (var j = 0; j < state.windMarkers.length; j++) state.windMarkers[j].setMap(state.showWind ? state.map : null);
     }
 
-    // =========================================================
-    // Unmonitored Point Estimation & Visual Connection Lines
-    // =========================================================
     function clearEstimationGraphics() {
-        if (state.targetMarker) {
-            state.targetMarker.setMap(null);
-            state.targetMarker = null;
-        }
-        for (var i = 0; i < state.connectionLines.length; i++) {
-            state.connectionLines[i].setMap(null);
-        }
-        for (var j = 0; j < state.connectionLabels.length; j++) {
-            state.connectionLabels[j].setMap(null);
-        }
+        if (state.targetMarker) { state.targetMarker.setMap(null); state.targetMarker = null; }
+        for (var i = 0; i < state.connectionLines.length; i++) state.connectionLines[i].setMap(null);
+        for (var j = 0; j < state.connectionLabels.length; j++) state.connectionLabels[j].setMap(null);
         state.connectionLines = [];
         state.connectionLabels = [];
     }
 
     function requestEstimate(lat, lng, locationName) {
         state.lastSelectedPoint = { lat: lat, lng: lng, name: locationName };
-
         var methodTag = document.getElementById("estimate-method-tag");
         methodTag.textContent = "推估計算中...";
 
@@ -757,19 +1399,12 @@
             "&lng=" + encodeURIComponent(lng.toFixed(6)) +
             "&mode=" + encodeURIComponent(state.mode) +
             "&k=" + encodeURIComponent(state.k);
-
-        if (locationName) {
-            params += "&locationName=" + encodeURIComponent(locationName);
-        }
+        if (locationName) params += "&locationName=" + encodeURIComponent(locationName);
 
         fetch(window.AQI_CONFIG.estimateUrl + params)
             .then(function (res) { return res.json(); })
             .then(function (data) {
-                if (data.error) {
-                    showMapAlert(data.error);
-                    methodTag.textContent = "推估失敗";
-                    return;
-                }
+                if (data.error) { showMapAlert(data.error); methodTag.textContent = "推估失敗"; return; }
                 renderEstimateResult(data);
                 drawEstimateOnMap(data);
             })
@@ -781,46 +1416,27 @@
 
     function drawEstimateOnMap(data) {
         clearEstimationGraphics();
-
         var targetPos = { lat: data.latitude, lng: data.longitude };
-
         state.targetMarker = new google.maps.Marker({
-            position: targetPos,
-            map: state.map,
-            title: data.locationName + "（AQI " + data.aqi + "）",
-            icon: buildTargetMarkerIcon(data.color),
-            zIndex: 50
+            position: targetPos, map: state.map, title: data.locationName + "（AQI " + data.aqi + "）", icon: buildTargetMarkerIcon(data.color), zIndex: 50
         });
-
         if (!data.referenceStations || data.referenceStations.length === 0) return;
 
         for (var i = 0; i < data.referenceStations.length; i++) {
             var ref = data.referenceStations[i];
             if (data.isDirectStation && ref.weightPercent <= 0) continue;
-
             var strokeWeight = Math.max(1.5, Math.min(4.5, 1.5 + (ref.weightPercent / 25)));
             var lineColor = ref.isUpwind && state.mode === "wind_idw" ? "#2563eb" : "#475569";
 
-            var poly = new google.maps.Polyline({
+            state.connectionLines.push(new google.maps.Polyline({
                 path: [targetPos, { lat: ref.latitude, lng: ref.longitude }],
                 strokeOpacity: 0,
                 strokeColor: lineColor,
-                icons: [{
-                    icon: {
-                        path: "M 0,-1 0,1",
-                        strokeOpacity: 0.85,
-                        strokeWeight: strokeWeight,
-                        scale: 3
-                    },
-                    offset: "0",
-                    repeat: "14px"
-                }],
+                icons: [{ icon: { path: "M 0,-1 0,1", strokeOpacity: 0.85, strokeWeight: strokeWeight, scale: 3 }, offset: "0", repeat: "14px" }],
                 map: state.map,
                 zIndex: 25
-            });
-            state.connectionLines.push(poly);
+            }));
 
-            // Midpoint badge showing distance & weight percentage
             if (!data.isDirectStation) {
                 var midLat = (data.latitude + ref.latitude) / 2;
                 var midLng = (data.longitude + ref.longitude) / 2;
@@ -828,21 +1444,14 @@
                 var labelSvg =
                     '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="22" viewBox="0 0 96 22">' +
                     '<rect x="1" y="1" width="94" height="20" rx="10" fill="#ffffff" stroke="' + lineColor + '" stroke-width="1.3" fill-opacity="0.93"/>' +
-                    '<text x="48" y="14.5" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#1e293b">' + badgeText + '</text>' +
-                    '</svg>';
-
-                var labelMarker = new google.maps.Marker({
+                    '<text x="48" y="14.5" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#1e293b">' + badgeText + '</text></svg>';
+                state.connectionLabels.push(new google.maps.Marker({
                     position: { lat: midLat, lng: midLng },
                     map: state.map,
-                    icon: {
-                        url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(labelSvg),
-                        scaledSize: new google.maps.Size(96, 22),
-                        anchor: new google.maps.Point(48, 11)
-                    },
+                    icon: { url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(labelSvg), scaledSize: new google.maps.Size(96, 22), anchor: new google.maps.Point(48, 11) },
                     clickable: false,
                     zIndex: 35
-                });
-                state.connectionLabels.push(labelMarker);
+                }));
             }
         }
     }
@@ -850,22 +1459,16 @@
     function renderEstimateResult(data) {
         document.getElementById("estimate-empty").style.display = "none";
         document.getElementById("estimate-content").style.display = "block";
-        document.getElementById("ref-stations-card").style.display = "block";
+        if (state.activeTab === "single") document.getElementById("ref-stations-card").style.display = "block";
 
         document.getElementById("estimate-method-tag").textContent = data.methodLabel;
         document.getElementById("est-location-name").textContent = data.locationName;
         document.getElementById("est-coords").textContent =
-            "座標：" + data.latitude.toFixed(5) + ", " + data.longitude.toFixed(5) +
-            "｜資料時間：" + (data.publishTime || "--");
+            "座標：" + data.latitude.toFixed(5) + ", " + data.longitude.toFixed(5) + "｜資料時間：" + (data.publishTime || "--");
 
         var typePill = document.getElementById("est-type-pill");
-        if (data.isDirectStation) {
-            typePill.textContent = "官方實測站";
-            typePill.className = "type-pill measured";
-        } else {
-            typePill.textContent = "無測站推估";
-            typePill.className = "type-pill estimated";
-        }
+        typePill.textContent = data.isDirectStation ? "官方實測站" : "無測站推估";
+        typePill.className = "type-pill " + (data.isDirectStation ? "measured" : "estimated");
 
         var circle = document.getElementById("est-aqi-circle");
         circle.style.background = data.color;
@@ -886,7 +1489,6 @@
         document.getElementById("est-confidence-note").textContent = data.confidenceNote;
         document.getElementById("est-health-advice").textContent = data.healthAdvice;
 
-        // Render 6 pollutant mini cards
         var pollutants = [
             { name: "PM2.5", val: data.pm25, unit: "μg/m³", max: 75 },
             { name: "PM10", val: data.pm10, unit: "μg/m³", max: 150 },
@@ -895,48 +1497,29 @@
             { name: "SO₂", val: data.so2, unit: "ppb", max: 75 },
             { name: "CO", val: data.co, unit: "ppm", max: 9 }
         ];
-
         var pHtml = "";
         for (var i = 0; i < pollutants.length; i++) {
             var p = pollutants[i];
             var displayVal = p.val !== null && p.val !== undefined ? p.val : "--";
             var pct = p.val !== null && p.val !== undefined ? Math.min(100, Math.max(4, (p.val / p.max) * 100)) : 0;
             var barColor = pct < 40 ? "#16a34a" : (pct < 70 ? "#eab308" : "#f97316");
-
             pHtml +=
-                '<div class="pollutant-card">' +
-                '<div class="p-name">' + p.name + '</div>' +
-                '<div class="p-val">' + displayVal + ' <span class="p-unit">' + p.unit + '</span></div>' +
-                '<div class="p-bar-track"><div class="p-bar-fill" style="width:' + pct + '%;background:' + barColor + ';"></div></div>' +
-                '</div>';
+                '<div class="pollutant-card"><div class="p-name">' + p.name + '</div><div class="p-val">' + displayVal +
+                ' <span class="p-unit">' + p.unit + '</span></div><div class="p-bar-track"><div class="p-bar-fill" style="width:' + pct + '%;background:' + barColor + ';"></div></div></div>';
         }
         document.getElementById("est-pollutants").innerHTML = pHtml;
 
-        // Render contributing reference stations
         var refListEl = document.getElementById("ref-station-list");
         var rHtml = "";
         for (var j = 0; j < data.referenceStations.length; j++) {
             var r = data.referenceStations[j];
-            var stColor = getAqiColor(r.aqi);
-            var upwindBadge = (r.isUpwind && state.mode === "wind_idw")
-                ? '<span class="upwind-tag">上風加權 ×' + r.windFactor + '</span>'
-                : "";
-            var windStr = r.windSpeed !== null
-                ? (escapeHtml(r.windDirectionText) + " " + r.windSpeed + "m/s")
-                : "無風資料";
-
+            var upwindBadge = (r.isUpwind && state.mode === "wind_idw") ? '<span class="upwind-tag">上風加權 ×' + r.windFactor + '</span>' : "";
+            var windStr = r.windSpeed !== null ? (escapeHtml(r.windDirectionText) + " " + r.windSpeed + "m/s") : "無風資料";
             rHtml +=
                 '<div class="ref-item" data-lat="' + r.latitude + '" data-lng="' + r.longitude + '" data-name="' + escapeHtml(r.county + " " + r.siteName + "測站") + '">' +
-                '<div class="ref-top">' +
-                '<div class="ref-name">' + escapeHtml(r.county + " " + r.siteName) + upwindBadge + '</div>' +
-                '<span class="ref-aqi-pill" style="background:' + stColor + ';">AQI ' + Math.round(r.aqi) + '</span>' +
-                '</div>' +
-                '<div class="ref-meta">' +
-                '<span>距離 ' + r.distanceKm + ' km · ' + windStr + '</span>' +
-                '<strong>權重 ' + r.weightPercent + '%</strong>' +
-                '</div>' +
-                '<div class="weight-bar-track"><div class="weight-bar-fill" style="width:' + r.weightPercent + '%;"></div></div>' +
-                '</div>';
+                '<div class="ref-top"><div class="ref-name">' + escapeHtml(r.county + " " + r.siteName) + upwindBadge + '</div><span class="ref-aqi-pill" style="background:' + getAqiColor(r.aqi) + ';">AQI ' + Math.round(r.aqi) + '</span></div>' +
+                '<div class="ref-meta"><span>距離 ' + r.distanceKm + ' km · ' + windStr + '</span><strong>權重 ' + r.weightPercent + '%</strong></div>' +
+                '<div class="weight-bar-track"><div class="weight-bar-fill" style="width:' + r.weightPercent + '%;"></div></div></div>';
         }
         refListEl.innerHTML = rHtml;
 
@@ -945,10 +1528,9 @@
             refCards[k].addEventListener("click", function () {
                 var lat = parseFloat(this.getAttribute("data-lat"));
                 var lng = parseFloat(this.getAttribute("data-lng"));
-                var name = this.getAttribute("data-name");
                 state.map.panTo({ lat: lat, lng: lng });
                 state.map.setZoom(12);
-                requestEstimate(lat, lng, name);
+                requestEstimate(lat, lng, this.getAttribute("data-name"));
             });
         }
     }
