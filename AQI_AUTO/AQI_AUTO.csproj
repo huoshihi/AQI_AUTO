@@ -184,6 +184,7 @@
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\AqiHelper.cs" />
     <Compile Include="Services\AirQualityEstimator.cs" />
+    <Compile Include="Services\MicroSensorService.cs" />
     <Compile Include="Services\MoenvAirQualityService.cs" />
   </ItemGroup>
   <ItemGroup>

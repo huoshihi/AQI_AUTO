@@ -263,3 +263,4 @@ __pycache__/
 # Local API key secrets & local runtime cache snapshot
 AppSettings.Secrets.config
 AQI_AUTO/App_Data/stations_latest.json
+AQI_AUTO/App_Data/micro_sensors_latest.json

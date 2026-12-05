@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
 Fetch live Taiwan MOENV air quality data (aqx_p_432) once per run,
-compute Leave-One-Out Cross-Validation (LOOCV) metrics for Standard IDW
-and Wind-Aware IDW, and write static JSON to docs/data/stations.json.
+compute 3-way Leave-One-Out Cross-Validation (LOOCV) metrics for
+Standard IDW, Wind-Aware IDW, and Ordinary Kriging, and write:
+  1. docs/data/stations.json       (84 official MOENV stations + 3-way LOOCV)
+  2. docs/data/micro_sensors.json  (~250-450 free Civil IoT EPAIoT micro-sensors)
 
-Designed for GitHub Actions hourly cron (24 calls/day, well within MOENV's 300/day limit).
 Zero third-party dependencies (Python 3 standard library only).
 """
 
+import concurrent.futures
 import json
 import math
 import os
@@ -19,9 +21,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 EARTH_RADIUS_KM = 6371.0
+DEFAULT_KRIGING_RANGE_KM = 65.0
 TAIPEI_TZ = timezone(timedelta(hours=8))
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "docs" / "data" / "stations.json"
+DEFAULT_MICRO_PATH = REPO_ROOT / "docs" / "data" / "micro_sensors.json"
 LOCAL_SECRETS_PATH = REPO_ROOT / "AQI_AUTO" / "AppSettings.Secrets.config"
 
 
@@ -49,6 +53,20 @@ def get_color(aqi: float) -> str:
     if aqi <= 200:
         return "#dc2626"
     if aqi <= 300:
+        return "#7e22ce"
+    return "#7f1d1d"
+
+
+def get_pm25_color(pm25: float) -> str:
+    if pm25 <= 15.4:
+        return "#16a34a"
+    if pm25 <= 35.4:
+        return "#eab308"
+    if pm25 <= 54.4:
+        return "#f97316"
+    if pm25 <= 150.4:
+        return "#dc2626"
+    if pm25 <= 250.4:
         return "#7e22ce"
     return "#7f1d1d"
 
@@ -112,13 +130,84 @@ def bearing_degrees(lat1: float, lng1: float, lat2: float, lng2: float) -> float
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
 
 
-def predict_aqi(lat: float, lng: float, stations: list, mode: str = "wind_idw", k: int = 4, power: float = 2.0) -> float:
-    scored = []
-    for st in stations:
-        d = haversine_km(lat, lng, st["latitude"], st["longitude"])
-        scored.append((d, st))
+def spherical_variogram(dist_km: float, nugget: float, partial_sill: float, range_km: float) -> float:
+    if dist_km <= 1e-6:
+        return 0.0
+    if dist_km >= range_km:
+        return nugget + partial_sill
+    r = dist_km / range_km
+    return nugget + partial_sill * (1.5 * r - 0.5 * r * r * r)
+
+
+def solve_linear_system(mat: list, rhs: list):
+    n = len(rhs)
+    a = [row[:] + [rhs[i]] for i, row in enumerate(mat)]
+
+    for col in range(n):
+        pivot_row = col
+        max_val = abs(a[col][col])
+        for row in range(col + 1, n):
+            v = abs(a[row][col])
+            if v > max_val:
+                max_val = v
+                pivot_row = row
+        if max_val < 1e-12:
+            return None
+        if pivot_row != col:
+            a[col], a[pivot_row] = a[pivot_row], a[col]
+
+        pivot = a[col][col]
+        for row in range(col + 1, n):
+            factor = a[row][col] / pivot
+            if abs(factor) < 1e-15:
+                continue
+            for j in range(col, n + 1):
+                a[row][j] -= factor * a[col][j]
+
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        s = a[i][n]
+        for j in range(i + 1, n):
+            s -= a[i][j] * x[j]
+        x[i] = s / a[i][i]
+    return x
+
+
+def compute_station_variance(stations: list) -> float:
+    if len(stations) < 2:
+        return 200.0
+    mean = sum(s["aqi"] for s in stations) / len(stations)
+    var = sum((s["aqi"] - mean) ** 2 for s in stations) / (len(stations) - 1)
+    return max(25.0, var)
+
+
+def predict_aqi(lat: float, lng: float, stations: list, mode: str = "wind_idw", k: int = 4, power: float = 2.0, sill: float = 200.0) -> float:
+    scored = [(haversine_km(lat, lng, st["latitude"], st["longitude"]), st) for st in stations]
     scored.sort(key=lambda x: x[0])
     nearest = scored[: min(k, len(scored))]
+
+    if mode == "kriging" and len(nearest) >= 2:
+        m = len(nearest)
+        nugget = sill * 0.15
+        partial_sill = sill * 0.85
+        dim = m + 1
+        mat = [[0.0] * dim for _ in range(dim)]
+        rhs = [0.0] * dim
+        for i in range(m):
+            si = nearest[i][1]
+            for j in range(m):
+                if i != j:
+                    sj = nearest[j][1]
+                    hij = haversine_km(si["latitude"], si["longitude"], sj["latitude"], sj["longitude"])
+                    mat[i][j] = spherical_variogram(hij, nugget, partial_sill, DEFAULT_KRIGING_RANGE_KM)
+            mat[i][m] = 1.0
+            mat[m][i] = 1.0
+            rhs[i] = spherical_variogram(nearest[i][0], nugget, partial_sill, DEFAULT_KRIGING_RANGE_KM)
+        rhs[m] = 1.0
+        sol = solve_linear_system(mat, rhs)
+        if sol is not None:
+            est = sum(sol[i] * nearest[i][1]["aqi"] for i in range(m))
+            return max(0.0, est)
 
     w_sum = 0.0
     val_sum = 0.0
@@ -142,36 +231,49 @@ def predict_aqi(lat: float, lng: float, stations: list, mode: str = "wind_idw", 
 
 def run_loocv(stations: list, k: int = 4, power: float = 2.0) -> dict:
     n = len(stations)
-    if n < 3:
+    if n < 4:
         return {
             "evaluatedStations": 0,
             "idwMae": 0.0,
             "idwRmse": 0.0,
             "windIdwMae": 0.0,
             "windIdwRmse": 0.0,
+            "krigingMae": 0.0,
+            "krigingRmse": 0.0,
             "betterMethod": "wind_idw",
         }
 
-    idw_abs = 0.0
-    idw_sq = 0.0
-    wind_abs = 0.0
-    wind_sq = 0.0
+    sill = compute_station_variance(stations)
+    idw_abs = idw_sq = 0.0
+    wind_abs = wind_sq = 0.0
+    krig_abs = krig_sq = 0.0
 
     for i, target in enumerate(stations):
         others = stations[:i] + stations[i + 1 :]
-        idw_pred = predict_aqi(target["latitude"], target["longitude"], others, "idw", k, power)
-        wind_pred = predict_aqi(target["latitude"], target["longitude"], others, "wind_idw", k, power)
+        idw_pred = predict_aqi(target["latitude"], target["longitude"], others, "idw", k, power, sill)
+        wind_pred = predict_aqi(target["latitude"], target["longitude"], others, "wind_idw", k, power, sill)
+        krig_pred = predict_aqi(target["latitude"], target["longitude"], others, "kriging", max(k, 6), power, sill)
+
         idw_err = abs(idw_pred - target["aqi"])
         wind_err = abs(wind_pred - target["aqi"])
+        krig_err = abs(krig_pred - target["aqi"])
+
         idw_abs += idw_err
         idw_sq += idw_err * idw_err
         wind_abs += wind_err
         wind_sq += wind_err * wind_err
+        krig_abs += krig_err
+        krig_sq += krig_err * krig_err
 
     idw_mae = round(idw_abs / n, 2)
     idw_rmse = round(math.sqrt(idw_sq / n), 2)
     wind_mae = round(wind_abs / n, 2)
     wind_rmse = round(math.sqrt(wind_sq / n), 2)
+    krig_mae = round(krig_abs / n, 2)
+    krig_rmse = round(math.sqrt(krig_sq / n), 2)
+
+    candidates = [("wind_idw", wind_mae), ("idw", idw_mae), ("kriging", krig_mae)]
+    better = min(candidates, key=lambda x: x[1])[0]
 
     return {
         "evaluatedStations": n,
@@ -179,7 +281,9 @@ def run_loocv(stations: list, k: int = 4, power: float = 2.0) -> dict:
         "idwRmse": idw_rmse,
         "windIdwMae": wind_mae,
         "windIdwRmse": wind_rmse,
-        "betterMethod": "wind_idw" if wind_mae <= idw_mae else "idw",
+        "krigingMae": krig_mae,
+        "krigingRmse": krig_rmse,
+        "betterMethod": better,
     }
 
 
@@ -188,7 +292,6 @@ def resolve_api_key() -> str:
     if env_key:
         return env_key
 
-    # Local convenience fallback: read from untracked AppSettings.Secrets.config
     if LOCAL_SECRETS_PATH.exists():
         try:
             tree = ET.parse(LOCAL_SECRETS_PATH)
@@ -208,7 +311,7 @@ def fetch_and_parse(api_key: str) -> list:
         + urllib.parse.quote(api_key)
         + "&limit=1000&format=JSON"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "AQI_AUTO-Updater/2.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "AQI_AUTO-Updater/3.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         raw = resp.read().decode("utf-8")
 
@@ -268,6 +371,105 @@ def fetch_and_parse(api_key: str) -> list:
     return stations
 
 
+def fetch_epaiot_slice(skip: int) -> list:
+    url = (
+        f"https://sta.colife.org.tw/STA_AirQuality_EPAIoT/v1.0/Datastreams"
+        f"?%24top=28&%24skip={skip}&%24filter=name%20eq%20%27PM2.5%27"
+        f"&%24expand=Thing(%24select=name,properties),Thing/Locations(%24select=location),"
+        f"Observations(%24top=1;%24orderby=phenomenonTime%20desc;%24select=result,phenomenonTime)"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "AQI_AUTO-Updater/3.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return d.get("value", [])
+    except Exception:
+        return []
+
+
+def fetch_micro_sensors() -> dict:
+    """Fetch free, live Taiwan Civil IoT micro-sensors (EPAIoT) strided across all counties."""
+    skips = list(range(0, 10800, 600))  # 18 strided slices spanning all ~10,983 sensors
+    raw_items = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        for batch in ex.map(fetch_epaiot_slice, skips):
+            raw_items.extend(batch)
+
+    cutoff_utc = datetime.now(timezone.utc) - timedelta(hours=12)
+    grid_seen = set()
+    sensors = []
+
+    for item in raw_items:
+        obs_list = item.get("Observations") or []
+        if not obs_list:
+            continue
+        pm25 = parse_nullable_float(obs_list[0].get("result"))
+        if pm25 is None or not (0.0 < pm25 <= 250.0):
+            continue
+
+        ts_str = str(obs_list[0].get("phenomenonTime") or "")
+        if ts_str:
+            try:
+                obs_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if obs_dt < cutoff_utc:
+                    continue
+                local_ts = obs_dt.astimezone(TAIPEI_TZ).strftime("%Y/%m/%d %H:%M")
+            except Exception:
+                local_ts = ts_str
+        else:
+            local_ts = ""
+
+        thing = item.get("Thing") or {}
+        locs = thing.get("Locations") or []
+        if not locs:
+            continue
+        coords = (locs[0].get("location") or {}).get("coordinates") or []
+        if len(coords) < 2:
+            continue
+        lng = parse_nullable_float(coords[0])
+        lat = parse_nullable_float(coords[1])
+        if lat is None or lng is None or not (21.5 <= lat <= 26.5 and 118.0 <= lng <= 122.5):
+            continue
+
+        # ~1.5 km grid thinning so dots cover all Taiwan evenly without overlapping clutter
+        cell_key = (int(round(lat / 0.015)), int(round(lng / 0.015)))
+        if cell_key in grid_seen:
+            continue
+        grid_seen.add(cell_key)
+
+        props = thing.get("properties") or {}
+        name = str(props.get("stationName") or thing.get("name") or "微型感測器").strip()
+
+        sensors.append(
+            {
+                "id": str(item.get("@iot.id") or ""),
+                "name": name,
+                "city": str(props.get("city") or "").strip(),
+                "township": str(props.get("township") or "").strip(),
+                "latitude": round(lat, 5),
+                "longitude": round(lng, 5),
+                "pm25": round(pm25, 1),
+                "color": get_pm25_color(pm25),
+                "time": local_ts,
+            }
+        )
+
+    return {
+        "source": "民生公共物聯網・環境部智慧城鄉微型感測器（免費公開）",
+        "sensorCount": len(sensors),
+        "fetchedAt": datetime.now(TAIPEI_TZ).strftime("%Y/%m/%d %H:%M:%S (UTC+8)"),
+        "sensors": sensors,
+    }
+
+
+def write_json_atomic(path: Path, data: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    tmp_path.replace(path)
+
+
 def main() -> int:
     api_key = resolve_api_key()
     if not api_key:
@@ -275,6 +477,8 @@ def main() -> int:
         return 1
 
     output_path = Path(os.environ.get("AQI_OUTPUT_PATH", str(DEFAULT_OUTPUT_PATH)))
+    micro_path = Path(os.environ.get("AQI_MICRO_OUTPUT_PATH", str(DEFAULT_MICRO_PATH)))
+
     stations = fetch_and_parse(api_key)
     if not stations:
         print("ERROR: No valid MOENV stations returned; refusing to overwrite snapshot.", file=sys.stderr)
@@ -295,16 +499,24 @@ def main() -> int:
         "errorMessage": None,
     }
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(".json.tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    tmp_path.replace(output_path)
-
+    write_json_atomic(output_path, payload)
     print(
         f"Updated {output_path}: {len(stations)} stations, publishTime={latest_publish}, "
-        f"LOOCV Wind-IDW MAE={validation['windIdwMae']}, IDW MAE={validation['idwMae']}"
+        f"LOOCV Wind-IDW MAE={validation['windIdwMae']}, IDW MAE={validation['idwMae']}, "
+        f"Kriging MAE={validation['krigingMae']} (best={validation['betterMethod']})"
     )
+
+    # Fetch free Civil IoT micro-sensors (non-fatal if temporarily unreachable)
+    try:
+        micro_payload = fetch_micro_sensors()
+        if micro_payload["sensorCount"] > 0:
+            write_json_atomic(micro_path, micro_payload)
+            print(f"Updated {micro_path}: {micro_payload['sensorCount']} live micro-sensors.")
+        else:
+            print("WARN: No fresh micro-sensors fetched; keeping existing micro_sensors.json.")
+    except Exception as ex:
+        print(f"WARN: Micro-sensor fetch failed (non-fatal): {ex}")
+
     return 0
 
 

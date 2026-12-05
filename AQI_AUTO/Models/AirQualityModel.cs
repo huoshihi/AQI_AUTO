@@ -85,6 +85,7 @@ namespace AQI_AUTO.Models
         public double? No2 { get; set; }
         public double? So2 { get; set; }
         public double? Co { get; set; }
+        public double? KrigingStdError { get; set; }
         public string PublishTime { get; set; }
         public List<StationContribution> ReferenceStations { get; set; }
 
@@ -101,6 +102,8 @@ namespace AQI_AUTO.Models
         public double IdwRmse { get; set; }
         public double WindIdwMae { get; set; }
         public double WindIdwRmse { get; set; }
+        public double KrigingMae { get; set; }
+        public double KrigingRmse { get; set; }
         public string BetterMethod { get; set; }
     }
 
@@ -134,6 +137,9 @@ namespace AQI_AUTO.Models
         public string Mode { get; set; }
         public int K { get; set; }
         public double TotalDistanceKm { get; set; }
+        public double DurationMinutes { get; set; }
+        public string TravelMode { get; set; }
+        public string Persona { get; set; }
         public string DurationText { get; set; }
         public bool IsRoadRoute { get; set; }
         public List<RoutePointInput> Points { get; set; }
@@ -142,6 +148,8 @@ namespace AQI_AUTO.Models
         {
             Mode = "wind_idw";
             K = 4;
+            TravelMode = "DRIVING";
+            Persona = "general";
             Points = new List<RoutePointInput>();
         }
     }
@@ -179,6 +187,10 @@ namespace AQI_AUTO.Models
         public double MaxAqiDistanceKm { get; set; }
         public double? AveragePm25 { get; set; }
         public double? MaxPm25 { get; set; }
+        public double? MaxO3 { get; set; }
+        public double? EstimatedPm25DoseUg { get; set; }
+        public string ExposureRiskLevel { get; set; }
+        public string Persona { get; set; }
         public string OverallStatus { get; set; }
         public string OverallColor { get; set; }
         public string ExposureAdvice { get; set; }
@@ -188,6 +200,33 @@ namespace AQI_AUTO.Models
         public RouteEstimateResult()
         {
             Samples = new List<RouteSampleEstimate>();
+        }
+    }
+
+    public class MicroSensorPoint
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string City { get; set; }
+        public string Township { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public double Pm25 { get; set; }
+        public string Color { get; set; }
+        public string Time { get; set; }
+    }
+
+    public class MicroSensorsPayload
+    {
+        public string Source { get; set; }
+        public int SensorCount { get; set; }
+        public string FetchedAt { get; set; }
+        public List<MicroSensorPoint> Sensors { get; set; }
+        public string ErrorMessage { get; set; }
+
+        public MicroSensorsPayload()
+        {
+            Sensors = new List<MicroSensorPoint>();
         }
     }
 }

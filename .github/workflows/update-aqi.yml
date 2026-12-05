@@ -30,14 +30,14 @@ jobs:
           MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
         run: python scripts/fetch_moenv_aqi.py
 
-      - name: Commit and push updated stations.json
+      - name: Commit and push updated snapshots
         run: |
-          if git diff --quiet docs/data/stations.json; then
-            echo "No changes in stations.json, skipping commit."
+          if git diff --quiet docs/data/stations.json docs/data/micro_sensors.json; then
+            echo "No changes in data snapshots, skipping commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data/stations.json
-          git commit -m "chore(data): update hourly MOENV AQI snapshot"
+          git add docs/data/stations.json docs/data/micro_sensors.json
+          git commit -m "chore(data): update hourly MOENV & micro-sensor snapshots"
           git push

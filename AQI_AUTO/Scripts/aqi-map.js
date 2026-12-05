@@ -21,9 +21,14 @@
         canvasOverlay: null,
         mode: "wind_idw",
         k: 4,
+        persona: "general",
         showStations: true,
         showHeatmap: true,
         showWind: false,
+        showMicro: false,
+        microSensors: [],
+        microMarkers: [],
+        microLoaded: false,
         lastSelectedPoint: null,
 
         // Phase 2: Route Mode State
@@ -300,6 +305,25 @@
             scaledSize: new google.maps.Size(22, 22),
             anchor: new google.maps.Point(11, 11)
         };
+    }
+
+    function buildMicroSensorIcon(color) {
+        var svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">' +
+            '<circle cx="7" cy="7" r="5" fill="' + color + '" stroke="#ffffff" stroke-width="1.5" fill-opacity="0.9"/>' +
+            '</svg>';
+        return {
+            url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg),
+            scaledSize: new google.maps.Size(13, 13),
+            anchor: new google.maps.Point(6.5, 6.5)
+        };
+    }
+
+    function getDoseRiskClass(riskLevel) {
+        if (riskLevel === "低暴露") return "dose-risk-low";
+        if (riskLevel === "中度暴露") return "dose-risk-mid";
+        if (riskLevel === "高暴露") return "dose-risk-high";
+        return "dose-risk-extreme";
     }
 
     function buildCorridorPath(origin, dest, steps) {
@@ -587,6 +611,7 @@
         var btnStations = document.getElementById("toggle-stations");
         var btnHeatmap = document.getElementById("toggle-heatmap");
         var btnWind = document.getElementById("toggle-wind");
+        var btnMicro = document.getElementById("toggle-micro");
         var btnRefresh = document.getElementById("btn-refresh");
         var btnLocate = document.getElementById("btn-locate-me");
 
@@ -608,6 +633,15 @@
             updateMarkerVisibility();
         });
 
+        if (btnMicro) {
+            btnMicro.addEventListener("click", function () {
+                state.showMicro = !state.showMicro;
+                btnMicro.classList.toggle("active", state.showMicro);
+                if (state.showMicro && !state.microLoaded) loadMicroSensors();
+                else updateMicroMarkerVisibility();
+            });
+        }
+
         btnRefresh.addEventListener("click", function () { loadStations(true); });
         btnLocate.addEventListener("click", locateCurrentUser);
 
@@ -616,12 +650,14 @@
 
         var modeWindBtn = document.getElementById("mode-wind-idw");
         var modeIdwBtn = document.getElementById("mode-idw");
+        var modeKrigingBtn = document.getElementById("mode-kriging");
         var kSelect = document.getElementById("k-neighbors-select");
 
         function switchMode(newMode) {
             state.mode = newMode;
             modeWindBtn.classList.toggle("active", newMode === "wind_idw");
             modeIdwBtn.classList.toggle("active", newMode === "idw");
+            if (modeKrigingBtn) modeKrigingBtn.classList.toggle("active", newMode === "kriging");
             if (state.canvasOverlay && state.showHeatmap) state.canvasOverlay.draw();
             if (state.lastSelectedPoint) {
                 requestEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
@@ -631,6 +667,24 @@
 
         modeWindBtn.addEventListener("click", function () { switchMode("wind_idw"); });
         modeIdwBtn.addEventListener("click", function () { switchMode("idw"); });
+        if (modeKrigingBtn) modeKrigingBtn.addEventListener("click", function () { switchMode("kriging"); });
+
+        try {
+            var savedPersona = localStorage.getItem("aqi_auto_persona");
+            if (savedPersona) state.persona = savedPersona;
+        } catch (e) { }
+
+        var personaBtns = document.querySelectorAll(".persona-btn");
+        for (var pb = 0; pb < personaBtns.length; pb++) {
+            personaBtns[pb].classList.toggle("active", personaBtns[pb].getAttribute("data-persona") === state.persona);
+            personaBtns[pb].addEventListener("click", function () {
+                state.persona = this.getAttribute("data-persona") || "general";
+                try { localStorage.setItem("aqi_auto_persona", state.persona); } catch (e) { }
+                for (var p2 = 0; p2 < personaBtns.length; p2++) personaBtns[p2].classList.toggle("active", personaBtns[p2] === this);
+                if (state.lastSelectedPoint) requestEstimate(state.lastSelectedPoint.lat, state.lastSelectedPoint.lng, state.lastSelectedPoint.name);
+                if (state.routeCandidates.length > 0) recalculateExistingRoutes();
+            });
+        }
 
         kSelect.addEventListener("change", function () {
             state.k = parseInt(kSelect.value, 10) || 4;
@@ -812,10 +866,11 @@
                     var rawPath = [];
                     for (var i = 0; i < coords.length; i++) rawPath.push({ lat: coords[i][1], lng: coords[i][0] });
                     var totalKm = Math.round((rt.distance / 1000.0) * 100) / 100;
+                    var durationMinutes = Math.max(1, Math.round((rt.duration || 0) / 60));
                     var durationText = formatDurationMinutes(rt.duration || 0);
                     var legSummary = (rt.legs && rt.legs[0] && rt.legs[0].summary) ? rt.legs[0].summary : "";
                     var summary = legSummary ? ("路線 " + (idx + 1) + "（" + legSummary + "）") : ("建議道路路線 " + (idx + 1));
-                    return { rawPath: rawPath, totalKm: totalKm, durationText: durationText, summary: summary };
+                    return { rawPath: rawPath, totalKm: totalKm, durationMinutes: durationMinutes, durationText: durationText, summary: summary };
                 });
             });
     }
@@ -873,6 +928,7 @@
             prepared.push({
                 rawPath: rt.rawPath,
                 summary: rt.summary,
+                durationMinutes: rt.durationMinutes || 0,
                 durationText: rt.durationText,
                 totalDistanceKm: rt.totalKm || sampled.totalDistanceKm,
                 isRoadRoute: true,
@@ -885,7 +941,10 @@
                 destinationName: destPt.name,
                 mode: state.mode,
                 k: state.k,
+                travelMode: state.travelMode,
+                persona: state.persona,
                 totalDistanceKm: rt.totalKm || sampled.totalDistanceKm,
+                durationMinutes: rt.durationMinutes || 0,
                 durationText: rt.durationText,
                 isRoadRoute: true,
                 points: sampled.samples
@@ -922,7 +981,10 @@
             destinationName: destPt.name,
             mode: state.mode,
             k: state.k,
+            travelMode: "STRAIGHT",
+            persona: state.persona,
             totalDistanceKm: sampled.totalDistanceKm,
+            durationMinutes: 0,
             durationText: "直線剖面",
             isRoadRoute: false,
             points: sampled.samples
@@ -931,6 +993,7 @@
             applyRouteCandidates([{
                 rawPath: rawPath,
                 summary: "兩地直線剖面",
+                durationMinutes: 0,
                 durationText: "直線距離",
                 totalDistanceKm: res.totalDistanceKm,
                 isRoadRoute: false,
@@ -952,7 +1015,10 @@
                 destinationName: c.result.destinationName,
                 mode: state.mode,
                 k: state.k,
+                travelMode: c.isRoadRoute ? state.travelMode : "STRAIGHT",
+                persona: state.persona,
                 totalDistanceKm: c.totalDistanceKm,
+                durationMinutes: c.durationMinutes || 0,
                 durationText: c.durationText,
                 isRoadRoute: c.isRoadRoute,
                 points: c.samplesInput
@@ -993,6 +1059,7 @@
             var c = state.routeCandidates[j];
             var r = c.result;
             var isCleanest = state.routeCandidates.length > 1 && r.averageAqi <= bestAvg + 0.05;
+            var doseBadge = r.estimatedPm25DoseUg !== null && r.estimatedPm25DoseUg !== undefined ? (" · 吸入 " + r.estimatedPm25DoseUg + "μg") : "";
             html +=
                 '<div class="route-alt-card' + (j === state.activeRouteIndex ? ' active' : '') + '" data-route-idx="' + j + '">' +
                 '<div class="route-alt-top">' +
@@ -1001,7 +1068,7 @@
                 '</div>' +
                 '<div class="route-alt-meta">' +
                 '<span>' + r.totalDistanceKm.toFixed(1) + ' km' + (c.durationText ? (' · ' + escapeHtml(c.durationText)) : '') + '</span>' +
-                '<span>平均 <strong style="color:' + r.overallColor + ';">AQI ' + r.averageAqi + '</strong> / 最高 ' + Math.round(r.maxAqi) + '</span>' +
+                '<span><strong style="color:' + r.overallColor + ';">AQI ' + r.averageAqi + '</strong>' + doseBadge + '</span>' +
                 '</div></div>';
         }
         listEl.innerHTML = html;
@@ -1027,7 +1094,17 @@
         maxEl.textContent = Math.round(r.maxAqi);
         maxEl.style.color = getAqiColor(r.maxAqi);
         document.getElementById("route-max-lbl").textContent = "最高 AQI (" + r.maxAqiDistanceKm.toFixed(1) + "km)";
-        document.getElementById("route-avg-pm25").textContent = r.averagePm25 !== null ? (r.averagePm25 + " μg") : "--";
+        document.getElementById("route-avg-pm25").textContent = r.averagePm25 !== null ? (r.averagePm25 + " μg/m³") : "--";
+        var doseEl = document.getElementById("route-dose-pm25");
+        var doseLbl = document.getElementById("route-dose-lbl");
+        if (doseEl && doseLbl) {
+            if (r.estimatedPm25DoseUg !== null && r.estimatedPm25DoseUg !== undefined) {
+                doseEl.innerHTML = r.estimatedPm25DoseUg.toFixed(1) + ' μg<span class="dose-risk-pill ' + getDoseRiskClass(r.exposureRiskLevel) + '">' + escapeHtml(r.exposureRiskLevel) + '</span>';
+            } else {
+                doseEl.textContent = "--";
+            }
+            doseLbl.textContent = "預估 PM2.5 吸入量";
+        }
         document.getElementById("route-advice-box").textContent = r.exposureAdvice;
 
         drawRoutesOnMap(shouldFitBounds);
@@ -1305,15 +1382,71 @@
 
     function renderLoocv(v) {
         if (!v || !v.evaluatedStations) return;
-        document.getElementById("loocv-wind-mae").textContent = v.windIdwMae.toFixed(2) + " AQI";
+        document.getElementById("loocv-wind-mae").textContent = v.windIdwMae.toFixed(2);
         document.getElementById("loocv-wind-rmse").textContent = v.windIdwRmse.toFixed(2);
-        document.getElementById("loocv-idw-mae").textContent = v.idwMae.toFixed(2) + " AQI";
+        document.getElementById("loocv-idw-mae").textContent = v.idwMae.toFixed(2);
         document.getElementById("loocv-idw-rmse").textContent = v.idwRmse.toFixed(2);
+        var kMae = document.getElementById("loocv-kriging-mae");
+        var kRmse = document.getElementById("loocv-kriging-rmse");
+        if (kMae && v.krigingMae !== undefined) kMae.textContent = v.krigingMae.toFixed(2);
+        if (kRmse && v.krigingRmse !== undefined) kRmse.textContent = v.krigingRmse.toFixed(2);
         document.getElementById("loocv-wind-box").classList.toggle("winner", v.betterMethod === "wind_idw");
         document.getElementById("loocv-idw-box").classList.toggle("winner", v.betterMethod === "idw");
-        var betterText = v.betterMethod === "wind_idw" ? "風場加權 IDW" : "標準 IDW";
+        var kBox = document.getElementById("loocv-kriging-box");
+        if (kBox) kBox.classList.toggle("winner", v.betterMethod === "kriging");
+        var betterText = v.betterMethod === "kriging" ? "普通克利金法（Kriging）" : (v.betterMethod === "wind_idw" ? "風場加權 IDW" : "標準 IDW");
         document.getElementById("loocv-summary").textContent =
-            "本次針對全台 " + v.evaluatedStations + " 個測站即時執行留一法交叉驗證，目前「" + betterText + "」整體平均誤差（MAE）較低。";
+            "本次針對全台 " + v.evaluatedStations + " 個測站即時執行三方留一法交叉驗證，目前「" + betterText + "」平均絕對誤差（MAE）最低。";
+    }
+
+    function loadMicroSensors() {
+        var url = (window.AQI_CONFIG && window.AQI_CONFIG.microSensorsUrl) || "/AirQuality/MicroSensors";
+        var btn = document.getElementById("toggle-micro");
+        if (btn) btn.textContent = "📡 載入中...";
+        fetch(url)
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+                state.microSensors = (data && data.sensors) ? data.sensors : [];
+                state.microLoaded = true;
+                if (btn) btn.textContent = "📡 微型感測器 (" + state.microSensors.length + ")";
+                renderMicroMarkers();
+            })
+            .catch(function (err) {
+                if (btn) btn.textContent = "📡 微型感測器";
+                showMapAlert("載入微型感測器資料失敗：" + err.message);
+            });
+    }
+
+    function renderMicroMarkers() {
+        for (var i = 0; i < state.microMarkers.length; i++) state.microMarkers[i].setMap(null);
+        state.microMarkers = [];
+        for (var j = 0; j < state.microSensors.length; j++) {
+            (function (ms) {
+                var marker = new google.maps.Marker({
+                    position: { lat: ms.latitude, lng: ms.longitude },
+                    map: state.showMicro ? state.map : null,
+                    title: (ms.city || "") + (ms.township || "") + " 微型感測器（PM2.5 " + ms.pm25 + " μg/m³）",
+                    icon: buildMicroSensorIcon(ms.color),
+                    zIndex: 6
+                });
+                marker.addListener("click", function () {
+                    var loc = (ms.city || "") + (ms.township ? (" · " + ms.township) : "");
+                    var html =
+                        '<div style="min-width:190px;font-family:Segoe UI,Microsoft JhengHei,sans-serif;">' +
+                        '<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:4px;">📡 ' + escapeHtml(ms.name) + '</div>' +
+                        '<div style="font-size:11.5px;color:#64748b;margin-bottom:6px;">' + escapeHtml(loc || "台灣微型測點") + '</div>' +
+                        '<div style="margin-bottom:6px;"><span style="background:' + escapeHtml(ms.color) + ';color:#fff;font-weight:700;padding:2px 8px;border-radius:999px;">PM2.5 ' + ms.pm25 + ' μg/m³</span></div>' +
+                        '<div style="font-size:11px;color:#64748b;line-height:1.5;">時間：' + escapeHtml(ms.time || "--") + '<br/>來源：民生公共物聯網（智慧城鄉微型感測器）</div></div>';
+                    state.infoWindow.setContent(html);
+                    state.infoWindow.open(state.map, marker);
+                });
+                state.microMarkers.push(marker);
+            })(state.microSensors[j]);
+        }
+    }
+
+    function updateMicroMarkerVisibility() {
+        for (var i = 0; i < state.microMarkers.length; i++) state.microMarkers[i].setMap(state.showMicro ? state.map : null);
     }
 
     function clearStationMarkers() {
@@ -1398,7 +1531,8 @@
             "?lat=" + encodeURIComponent(lat.toFixed(6)) +
             "&lng=" + encodeURIComponent(lng.toFixed(6)) +
             "&mode=" + encodeURIComponent(state.mode) +
-            "&k=" + encodeURIComponent(state.k);
+            "&k=" + encodeURIComponent(state.k) +
+            "&persona=" + encodeURIComponent(state.persona);
         if (locationName) params += "&locationName=" + encodeURIComponent(locationName);
 
         fetch(window.AQI_CONFIG.estimateUrl + params)
@@ -1480,7 +1614,10 @@
         statusEl.style.color = data.color;
 
         var confTag = document.getElementById("est-confidence-tag");
-        confTag.textContent = "信心等級：" + data.confidenceLevel;
+        var krigErrText = (data.krigingStdError !== null && data.krigingStdError !== undefined && !data.isDirectStation)
+            ? (" · 標準誤 ±" + data.krigingStdError.toFixed(1))
+            : "";
+        confTag.textContent = "信心等級：" + data.confidenceLevel + krigErrText;
         confTag.className = "confidence-tag " + (
             data.confidenceLevel === "實測" ? "conf-direct" :
             data.confidenceLevel === "高" ? "conf-high" :

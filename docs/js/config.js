@@ -7,5 +7,6 @@
 // 3. 設定每日配額上限，確保永遠在免費額度內
 window.AQI_STATIC_CONFIG = {
     googleMapsApiKey: "AIzaSyCqP7M30ajlThNVeMGqBs0FtDFQML_b03o",
-    dataUrl: "./data/stations.json"
+    dataUrl: "./data/stations.json",
+    microSensorsUrl: "./data/micro_sensors.json"
 };

@@ -15,6 +15,7 @@ namespace AirQuality.Controllers
     public class AirQualityController : Controller
     {
         private static readonly MoenvAirQualityService MoenvService = new MoenvAirQualityService();
+        private static readonly MicroSensorService MicroService = new MicroSensorService();
         private static readonly JsonSerializerSettings CamelCaseJsonSettings = new JsonSerializerSettings
         {
             ContractResolver = new CamelCasePropertyNamesContractResolver(),
@@ -49,6 +50,14 @@ namespace AirQuality.Controllers
             return CamelCaseJson(payload);
         }
 
+        // 取得免費民生公共物聯網微型感測器圖層資料
+        [HttpGet]
+        public async Task<ActionResult> MicroSensors()
+        {
+            var payload = await MicroService.GetMicroSensorsAsync();
+            return CamelCaseJson(payload);
+        }
+
         // 推估任意經緯度（特別是無測站區域）的即時空氣品質
         [HttpGet]
         public async Task<ActionResult> Estimate(
@@ -56,7 +65,8 @@ namespace AirQuality.Controllers
             double lng,
             string mode = "wind_idw",
             int k = 4,
-            string locationName = null)
+            string locationName = null,
+            string persona = "general")
         {
             if (double.IsNaN(lat) || double.IsNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180)
             {
@@ -78,7 +88,9 @@ namespace AirQuality.Controllers
                 mode,
                 k,
                 2.0,
-                locationName);
+                locationName,
+                true,
+                persona);
 
             return CamelCaseJson(result);
         }

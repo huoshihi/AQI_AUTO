@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AQI_AUTO｜台灣即時空氣品質與無測站空間推估系統</title>
     <meta name="description" content="整合台灣環境部每小時即時監測站資料與 Google Maps，支援全台空品視覺化色層圖與無測站區域（風場加權 IDW／標準 IDW）即時空間推估。" />
-    <link rel="stylesheet" href="./css/aqi-map.css" />
+    <link rel="stylesheet" href="./css/aqi-map.css?v=3" />
 </head>
 <body>
     <header class="top-nav">
@@ -46,6 +46,9 @@
                     </button>
                     <button id="toggle-wind" class="map-chip" type="button" title="顯示各測站即時風向">
                         🧭 風向
+                    </button>
+                    <button id="toggle-micro" class="map-chip" type="button" title="顯示民生公共物聯網免費高密度 PM2.5 微型感測器">
+                        📡 微型感測器
                     </button>
                     <button id="btn-refresh" class="map-chip" type="button" title="重新讀取最新每小時快照（不額外消耗環境部 API 額度）">
                         ↻ 載入最新
@@ -108,18 +111,21 @@
                 </button>
             </div>
 
-            <!-- 2. Algorithm Controls -->
+            <!-- 2. Algorithm & Persona Controls -->
             <section class="panel-card">
                 <div class="panel-card-title">
-                    <span>空間推估模型設定</span>
+                    <span>推估模型與健康防護設定</span>
                 </div>
                 <div class="algo-controls">
                     <div class="segmented-group" role="group" aria-label="選擇推估演算法">
                         <button id="mode-wind-idw" class="seg-btn active" type="button">
-                            風場加權 IDW（推薦）
+                            風場 IDW
                         </button>
                         <button id="mode-idw" class="seg-btn" type="button">
-                            標準 IDW（純距離）
+                            標準 IDW
+                        </button>
+                        <button id="mode-kriging" class="seg-btn" type="button">
+                            克利金法
                         </button>
                     </div>
                     <div class="k-selector-row">
@@ -129,6 +135,12 @@
                             <option value="4" selected>最近 4 站（預設）</option>
                             <option value="6">最近 6 站</option>
                         </select>
+                    </div>
+                    <div class="persona-group" role="group" aria-label="選擇健康族群身分">
+                        <button class="persona-btn active" type="button" data-persona="general">👤 一般</button>
+                        <button class="persona-btn" type="button" data-persona="sensitive">😷 過敏氣喘</button>
+                        <button class="persona-btn" type="button" data-persona="elderly_child">👴 長者孩童</button>
+                        <button class="persona-btn" type="button" data-persona="athlete">🏃 戶外運動</button>
                     </div>
                 </div>
             </section>
@@ -186,7 +198,11 @@
                         </div>
                         <div class="route-kpi-box">
                             <div class="kpi-val" id="route-avg-pm25">--</div>
-                            <div class="kpi-lbl">平均 PM2.5</div>
+                            <div class="kpi-lbl">平均 PM2.5 (μg/m³)</div>
+                        </div>
+                        <div class="route-kpi-box">
+                            <div class="kpi-val" id="route-dose-pm25">--</div>
+                            <div class="kpi-lbl" id="route-dose-lbl">預估 PM2.5 吸入量</div>
                         </div>
                     </div>
 
@@ -260,18 +276,23 @@
             <!-- 5. LOOCV Validation -->
             <section class="panel-card">
                 <div class="panel-card-title">
-                    <span>即時模型準確度驗證（LOOCV）</span>
+                    <span>即時三方模型驗證（LOOCV）</span>
                 </div>
                 <div class="loocv-grid">
                     <div class="loocv-box" id="loocv-wind-box">
-                        <div class="m-title">風場加權 IDW</div>
-                        <div class="m-row"><span>MAE 誤差</span><strong id="loocv-wind-mae">--</strong></div>
+                        <div class="m-title">風場 IDW</div>
+                        <div class="m-row"><span>MAE</span><strong id="loocv-wind-mae">--</strong></div>
                         <div class="m-row"><span>RMSE</span><strong id="loocv-wind-rmse">--</strong></div>
                     </div>
                     <div class="loocv-box" id="loocv-idw-box">
                         <div class="m-title">標準 IDW</div>
-                        <div class="m-row"><span>MAE 誤差</span><strong id="loocv-idw-mae">--</strong></div>
+                        <div class="m-row"><span>MAE</span><strong id="loocv-idw-mae">--</strong></div>
                         <div class="m-row"><span>RMSE</span><strong id="loocv-idw-rmse">--</strong></div>
+                    </div>
+                    <div class="loocv-box" id="loocv-kriging-box">
+                        <div class="m-title">克利金法</div>
+                        <div class="m-row"><span>MAE</span><strong id="loocv-kriging-mae">--</strong></div>
+                        <div class="m-row"><span>RMSE</span><strong id="loocv-kriging-rmse">--</strong></div>
                     </div>
                 </div>
                 <div class="loocv-note" id="loocv-summary">
@@ -302,9 +323,9 @@
         </div>
     </div>
 
-    <script src="./js/config.js"></script>
-    <script src="./js/estimator.js"></script>
-    <script src="./js/route-chart.js"></script>
-    <script src="./js/app.js"></script>
+    <script src="./js/config.js?v=3"></script>
+    <script src="./js/estimator.js?v=3"></script>
+    <script src="./js/route-chart.js?v=3"></script>
+    <script src="./js/app.js?v=3"></script>
 </body>
 </html>
